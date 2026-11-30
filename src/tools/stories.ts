@@ -71,7 +71,7 @@ export function registerStoryTools(server: McpServer, telegram: TelegramService)
     "telegram-get-peer-stories",
     {
       description:
-        "Fetch currently active stories posted by a specific peer (user/channel). Returns compact story metadata (id, date, expireDate, caption, mediaType, counters) with media type className only — no raw media blobs. The media itself is not included; telegram-download-media returns it by story id.",
+        "Fetch currently active stories posted by a specific peer (user/channel). Returns compact story metadata (id, date, expireDate, caption, mediaType, counters) with media type className only — no raw media blobs. Stories pinned to the profile that are no longer active are not listed. Downloading story media is not supported.",
       inputSchema: {
         chat: z
           .string()

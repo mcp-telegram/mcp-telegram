@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.48.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.0...v1.48.1) (2026-11-30)
+
+
+### Fixed
+
+* **tools:** get-peer-stories description no longer promises story media download ([e49b6f7](https://github.com/mcp-telegram/mcp-telegram/commit/e49b6f70ae5a9d7ad078b7dd340abcba0a2c991e))
+
 ## [1.48.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.47.1...v1.48.0) (2026-11-26)
 
 

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.48.3](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.2...v1.48.3) (2026-12-06)
+
+
+### Fixed
+
+* standalone server binary crashed on start reading package.json ([#147](https://github.com/mcp-telegram/mcp-telegram/issues/147)) ([0588cf2](https://github.com/mcp-telegram/mcp-telegram/commit/0588cf294dc07cc22096343f19b9ec19758333b4))
+
 ## [1.48.2](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.1...v1.48.2) (2026-12-06)
 
 

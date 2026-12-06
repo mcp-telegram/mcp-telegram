@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.48.2](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.1...v1.48.2) (2026-12-06)
+
+
+### Fixed
+
+* **deps:** bump cross-spawn to 7.1.2 ([#145](https://github.com/mcp-telegram/mcp-telegram/issues/145)) ([7de195f](https://github.com/mcp-telegram/mcp-telegram/commit/7de195f4bb648b39e58f402ec9e39e46d27d90e1))
+
 ## [1.48.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.0...v1.48.1) (2026-11-30)
 
 

@@ -79,5 +79,9 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitepress": "^2.0.0-alpha.21"
+  },
+  "overrides": {
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.5"
   }
 }

@@ -7,11 +7,8 @@ console.log = (...args: unknown[]) => {
 };
 
 import "dotenv/config";
-import { createRequire } from "node:module";
 import { tryAcquireLock } from "./lock.js";
-
-const require = createRequire(import.meta.url);
-const { version } = require("../package.json") as { version: string };
+import { VERSION as version } from "./version.js";
 
 // Telegram API credentials from env
 const API_ID = Number(process.env.TELEGRAM_API_ID);

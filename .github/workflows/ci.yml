@@ -53,6 +53,14 @@ jobs:
           bun-version: "1.4.4"
       - run: bun install --frozen-lockfile --ignore-scripts --lockfile-only
         if: runner.os == 'Linux' && matrix.node-version == 22
+      # Release binaries come from `bun build --compile` (publish.yml), a path
+      # npm CI never ran: server binaries up to 1.48.2 crashed on start because
+      # a runtime require("../package.json") cannot be bundled. Build one the
+      # same way and require it to answer MCP initialize with the right version.
+      - run: bun build src/index.ts --compile --outfile "$RUNNER_TEMP/mcp-telegram"
+        if: runner.os == 'Linux' && matrix.node-version == 22
+      - run: node scripts/smoke-binary.mjs "$RUNNER_TEMP/mcp-telegram"
+        if: runner.os == 'Linux' && matrix.node-version == 22
       # Build the docs site so a dead link / broken VitePress fails the PR,
       # not main. Deploy Docs (docs.yml) only runs on push to main, so without
       # this a bad doc link is invisible until after merge (PR #49 hit this).

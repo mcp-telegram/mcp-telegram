@@ -5,6 +5,7 @@
       "release-type": "node",
       "package-name": "@overpod/mcp-telegram",
       "changelog-path": "CHANGELOG.md",
+      "extra-files": ["src/version.ts"],
       "include-component-in-tag": false,
       "include-v-in-tag": true,
       "draft": false,

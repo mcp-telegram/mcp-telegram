@@ -181,6 +181,13 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
                   "their privacy settings block invites from you. Send them the invite link instead.",
               ]
             : []),
+          ...(result.notInvited?.length
+            ? [
+                `Not invited (${result.notInvited.length}): ${result.notInvited
+                  .map((n) => `${n.user} (${n.reason})`)
+                  .join(", ")}`,
+              ]
+            : []),
         ];
         return ok(lines.join("\n"));
       } catch (e) {

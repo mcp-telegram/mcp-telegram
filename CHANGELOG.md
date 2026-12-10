@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.49.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.3...v1.49.0) (2026-12-10)
+
+
+### Added
+
+* **client:** name the Telegram device after the package, configurable via clientInfo and TELEGRAM_DEVICE_MODEL ([#151](https://github.com/mcp-telegram/mcp-telegram/issues/151)) ([92d11f9](https://github.com/mcp-telegram/mcp-telegram/commit/92d11f96bbf58ac1e3c8150ba1ece5e96b0fb55f))
+
+
+### Fixed
+
+* **create-group:** report invite failures next to the created group instead of failing ([#102](https://github.com/mcp-telegram/mcp-telegram/issues/102)) ([#150](https://github.com/mcp-telegram/mcp-telegram/issues/150)) ([11a408b](https://github.com/mcp-telegram/mcp-telegram/commit/11a408b6707c0d398538b65359a1d9ac8aa0bdd0))
+
 ## [1.48.3](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.2...v1.48.3) (2026-12-06)
 
 

@@ -66,6 +66,8 @@ TELEGRAM_API_ID=YOUR_ID TELEGRAM_API_HASH=YOUR_HASH npx @overpod/mcp-telegram lo
 A QR code will appear in the terminal. Open Telegram on your phone, go to **Settings > Devices > Link Desktop Device**, and scan the code. The session is saved to `~/.mcp-telegram/session` and reused automatically.
 
 > **Custom session path:** set `TELEGRAM_SESSION_PATH=/path/to/session` to store the session file elsewhere.
+>
+> **Device name:** Telegram lists this connection under Settings > Devices as `mcp-telegram` with the package version. Set `TELEGRAM_DEVICE_MODEL`, `TELEGRAM_APP_VERSION` or `TELEGRAM_SYSTEM_VERSION` to show something else. With the shared daemon (`serve`), set them for the daemon process: it owns the connection.
 
 > **Two-step verification (2FA):** if your account has a cloud password enabled, scanning the QR code is not enough — Telegram also requires the password. Provide it via `TELEGRAM_2FA_PASSWORD` so the login can complete:
 >

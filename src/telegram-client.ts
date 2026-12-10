@@ -109,6 +109,7 @@ import {
 } from "./telegram-helpers.js";
 import type { SavedMusicResponse } from "./tl/saved-music.js";
 import { GetSavedMusicRequest } from "./tl/saved-music.js";
+import { VERSION } from "./version.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
 export type { FileInput, MediaErrorCode, MediaInfo, UploadedFile, UploadStreamOptions } from "./media-transfer.js";
@@ -377,6 +378,33 @@ function resolveProxy(): ProxyInterface | undefined {
 // TCPFull transport. Useful on hosts where outbound port 80 to Telegram DC IP
 // ranges is blocked. gramJS cannot combine useWSS with a proxy, so warn early
 // rather than let it fail deep inside connect() with an opaque error.
+/**
+ * How this client introduces itself to Telegram (`InitConnection`): what users see in
+ * Settings > Devices next to the API app title. GramJS defaults to the OS name and "1.0",
+ * which reads as an unknown "Linux 1.0" device.
+ */
+export interface TelegramClientInfo {
+  deviceModel?: string;
+  appVersion?: string;
+  systemVersion?: string;
+}
+
+/** Explicit option, then `TELEGRAM_DEVICE_MODEL`/`TELEGRAM_APP_VERSION`/`TELEGRAM_SYSTEM_VERSION`, then defaults. */
+export function resolveClientInfo(info: TelegramClientInfo = {}): {
+  deviceModel: string;
+  appVersion: string;
+  systemVersion?: string;
+} {
+  const pick = (value: string | undefined, env: string) => value?.trim() || process.env[env]?.trim() || undefined;
+  const systemVersion = pick(info.systemVersion, "TELEGRAM_SYSTEM_VERSION");
+  return {
+    deviceModel: pick(info.deviceModel, "TELEGRAM_DEVICE_MODEL") ?? "mcp-telegram",
+    appVersion: pick(info.appVersion, "TELEGRAM_APP_VERSION") ?? VERSION,
+    // unset keeps GramJS's own default (the OS release)
+    ...(systemVersion && { systemVersion }),
+  };
+}
+
 function resolveUseWSS(proxy: ProxyInterface | undefined): boolean {
   const useWSS = process.env.TELEGRAM_USE_WSS === "true";
   if (useWSS && proxy) {
@@ -542,6 +570,7 @@ export class TelegramService {
   private sessionString = "";
   private connected = false;
   private sessionPath: string;
+  private readonly clientInfo: ReturnType<typeof resolveClientInfo>;
   private rateLimiter = new RateLimiter();
   private lastTypingAt = new Map<string, number>();
   private entityCache = new Map<string, ChatEntity>();
@@ -573,10 +602,11 @@ export class TelegramService {
     return this.client;
   }
 
-  constructor(apiId: number, apiHash: string, options?: { sessionPath?: string }) {
+  constructor(apiId: number, apiHash: string, options?: { sessionPath?: string; clientInfo?: TelegramClientInfo }) {
     this.apiId = apiId;
     this.apiHash = apiHash;
     this.sessionPath = resolveSessionPath(options?.sessionPath);
+    this.clientInfo = resolveClientInfo(options?.clientInfo);
   }
 
   async loadSession(): Promise<boolean> {
@@ -707,6 +737,7 @@ export class TelegramService {
       connectionRetries: 5,
       useWSS: resolveUseWSS(proxy),
       baseLogger: resolveBaseLogger(),
+      ...this.clientInfo,
       ...(proxy && { proxy }),
     });
 
@@ -841,6 +872,7 @@ export class TelegramService {
       connectionRetries: 5,
       useWSS: resolveUseWSS(proxy),
       baseLogger: resolveBaseLogger(),
+      ...this.clientInfo,
       ...(proxy && { proxy }),
     });
 

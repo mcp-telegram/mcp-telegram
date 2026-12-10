@@ -250,6 +250,46 @@ function unwrapInvitedUsers(result: unknown): Api.Updates {
 }
 
 /** User IDs Telegram declined to invite (privacy settings, Premium-only DMs, limits). */
+/** Telegram's RPC error code (`BOT_GROUPS_BLOCKED`, `USER_PRIVACY_RESTRICTED`, ...) or the message. */
+function rpcErrorReason(e: unknown): string {
+  const err = e as { errorMessage?: unknown; message?: unknown; seconds?: unknown };
+  // GramJS FloodWaitError carries errorMessage "FLOOD" and the wait separately; keep the wait.
+  if (typeof err?.seconds === "number" && err.errorMessage === "FLOOD") return `FLOOD_WAIT_${err.seconds}`;
+  if (typeof err?.errorMessage === "string" && err.errorMessage) return err.errorMessage;
+  return typeof err?.message === "string" && err.message ? err.message : String(e);
+}
+
+/**
+ * RPC errors about one invitee, not the account or the chat: only these justify retrying the
+ * invite user by user. Anything else (flood waits, auth, network) is reported as is.
+ */
+const INVITEE_ERRORS = new Set([
+  "BOT_GROUPS_BLOCKED",
+  "USER_PRIVACY_RESTRICTED",
+  "USER_NOT_MUTUAL_CONTACT",
+  "USER_CHANNELS_TOO_MUCH",
+  "USER_KICKED",
+  "USER_BANNED_IN_CHANNEL",
+  "USER_BLOCKED",
+  "USER_BOT",
+  "USER_ID_INVALID",
+  "USER_DELETED",
+  "INPUT_USER_DEACTIVATED",
+]);
+
+function isInviteeError(e: unknown): boolean {
+  const code = (e as { errorMessage?: unknown })?.errorMessage;
+  return typeof code === "string" && INVITEE_ERRORS.has(code);
+}
+
+/** GramJS's "no such user" outcomes of getEntity(), as opposed to flood, auth or network errors. */
+function isEntityNotFound(e: unknown): boolean {
+  const code = (e as { errorMessage?: unknown })?.errorMessage;
+  if (code === "USERNAME_NOT_OCCUPIED" || code === "USERNAME_INVALID" || code === "PEER_ID_INVALID") return true;
+  const message = e instanceof Error ? e.message : "";
+  return /Cannot find any entity|Could not find the input entity|No user has/i.test(message);
+}
+
 function missingInviteeIds(result: unknown): string[] {
   if (!(result instanceof Api.messages.InvitedUsers)) return [];
   return (result.missingInvitees ?? []).map((m) => m.userId.toString());
@@ -3729,10 +3769,47 @@ export class TelegramService {
     supergroup?: boolean;
     forum?: boolean;
     description?: string;
-  }): Promise<{ id: string; title: string; type: string; inviteLink?: string; missingInvitees?: string[] }> {
+  }): Promise<{
+    id: string;
+    title: string;
+    type: string;
+    inviteLink?: string;
+    missingInvitees?: string[];
+    notInvited?: Array<{ user: string; reason: string }>;
+  }> {
     if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
 
     const { title, users, supergroup = false, forum = false, description } = options;
+    // Users that never made it into the group, with the reason. The group exists either way, so
+    // these are reported next to a successful result instead of turning it into an error.
+    const notInvited: Array<{ user: string; reason: string }> = [];
+    const resolveInvitees = async (): Promise<Array<{ user: string; input: Api.InputUser }>> => {
+      const resolved: Array<{ user: string; input: Api.InputUser }> = [];
+      for (const [i, u] of users.entries()) {
+        try {
+          const entity = await this.client?.getEntity(u);
+          if (entity instanceof Api.User) {
+            resolved.push({
+              user: u,
+              input: new Api.InputUser({ userId: entity.id, accessHash: entity.accessHash ?? bigInt.zero }),
+            });
+          } else {
+            notInvited.push({ user: u, reason: "not a user" });
+          }
+        } catch (e) {
+          if (isEntityNotFound(e)) {
+            notInvited.push({ user: u, reason: "user not found" });
+            continue;
+          }
+          // A flood wait, a dead session or a network failure is not about this user: keep the
+          // real reason and stop asking Telegram for the rest instead of hammering it.
+          const reason = rpcErrorReason(e);
+          for (const rest of users.slice(i)) notInvited.push({ user: rest, reason });
+          break;
+        }
+      }
+      return resolved;
+    };
 
     if (supergroup || forum) {
       // Create supergroup/channel via channels.CreateChannel
@@ -3750,28 +3827,39 @@ export class TelegramService {
 
       const channelId = chat.id.toString();
 
-      // Invite users
-      let missingInvitees: string[] = [];
-      if (users.length > 0) {
-        const inputUsers: Api.TypeInputUser[] = [];
-        for (const u of users) {
-          try {
-            const entity = await this.client.getEntity(u);
-            if (entity instanceof Api.User) {
-              inputUsers.push(new Api.InputUser({ userId: entity.id, accessHash: entity.accessHash ?? bigInt.zero }));
+      // Invite users. The supergroup already exists at this point: an invite error must not
+      // become the tool's result, or the user is told "failed" while an empty group sits in
+      // their chat list (issue #102, e.g. BOT_GROUPS_BLOCKED for a bot that refuses groups).
+      const missingInvitees: string[] = [];
+      const invitees = await resolveInvitees();
+      if (invitees.length > 0) {
+        const invite = (batch: Api.InputUser[]) =>
+          this.client?.invoke(new Api.channels.InviteToChannel({ channel: chat as Api.Channel, users: batch }));
+        try {
+          // One request for the whole list on the common path.
+          missingInvitees.push(...missingInviteeIds(await invite(invitees.map((i) => i.input))));
+        } catch (batchError) {
+          if (!isInviteeError(batchError)) {
+            // Flood wait, revoked session, network: retrying user by user would only repeat
+            // it (and ignore the wait). Report it for everyone and stop.
+            const reason = rpcErrorReason(batchError);
+            for (const { user } of invitees) notInvited.push({ user, reason });
+          } else {
+            // Telegram rejects the whole batch for a single bad invitee, so retry one by one to
+            // invite everyone it can and name exactly who failed and why.
+            for (const [i, { user, input }] of invitees.entries()) {
+              try {
+                missingInvitees.push(...missingInviteeIds(await invite([input])));
+              } catch (e) {
+                notInvited.push({ user, reason: rpcErrorReason(e) });
+                if (!isInviteeError(e)) {
+                  for (const rest of invitees.slice(i + 1))
+                    notInvited.push({ user: rest.user, reason: rpcErrorReason(e) });
+                  break;
+                }
+              }
             }
-          } catch {
-            // Skip unresolvable users
           }
-        }
-        if (inputUsers.length > 0) {
-          const invited = await this.client.invoke(
-            new Api.channels.InviteToChannel({
-              channel: chat as Api.Channel,
-              users: inputUsers,
-            }),
-          );
-          missingInvitees = missingInviteeIds(invited);
         }
       }
 
@@ -3793,23 +3881,18 @@ export class TelegramService {
         type: forum ? "forum" : "supergroup",
         inviteLink,
         ...(missingInvitees.length > 0 && { missingInvitees }),
+        ...(notInvited.length > 0 && { notInvited }),
       };
     }
 
-    // Create basic group via messages.CreateChat
-    const inputUsers: Api.TypeInputUser[] = [];
-    for (const u of users) {
-      try {
-        const entity = await this.client.getEntity(u);
-        if (entity instanceof Api.User) {
-          inputUsers.push(new Api.InputUser({ userId: entity.id, accessHash: entity.accessHash ?? bigInt.zero }));
-        }
-      } catch {
-        // Skip unresolvable users
-      }
-    }
+    // Create basic group via messages.CreateChat. Unlike the supergroup path nothing exists
+    // until this call succeeds, so a CreateChat error is the true outcome and is rethrown.
+    const inputUsers = (await resolveInvitees()).map((i) => i.input);
 
     if (inputUsers.length === 0) {
+      // A flood wait or a dead session during lookup is the real cause; "no valid user" would hide it.
+      const blocking = notInvited.find((n) => n.reason !== "user not found" && n.reason !== "not a user");
+      if (blocking) throw new Error(`Could not look up the users to create a basic group: ${blocking.reason}`);
       throw new Error("At least one valid user is required to create a basic group");
     }
 
@@ -3847,6 +3930,7 @@ export class TelegramService {
       title,
       type: "group",
       ...(missingInvitees.length > 0 && { missingInvitees }),
+      ...(notInvited.length > 0 && { notInvited }),
     };
   }
 

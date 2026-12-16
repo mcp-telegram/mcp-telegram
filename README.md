@@ -8,19 +8,25 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![mcp-telegram MCP server](https://glama.ai/mcp/servers/overpod/mcp-telegram/badges/score.svg)](https://glama.ai/mcp/servers/overpod/mcp-telegram)
 
-> **[📖 Documentation](https://mcp-telegram.github.io/mcp-telegram/)** · **[☁️ Cloud version](https://mcp-telegram.com)** — connect Telegram to Claude.ai or ChatGPT in 30 seconds with QR code, no API keys needed.
+Search your Telegram history, catch up on a conversation, or draft a reply in ChatGPT, Claude, and other MCP clients. This open-source server connects to your personal account over MTProto.
+
+**Connect with Chatroost** · [ChatGPT setup](https://mcp-telegram.com/docs/quickstart/chatgpt?utm_source=github&utm_medium=readme&utm_campaign=find_deadline&utm_content=chatgpt) · [Claude setup](https://mcp-telegram.com/docs/quickstart/claude?utm_source=github&utm_medium=readme&utm_campaign=find_deadline&utm_content=claude) · [Watch the Windows setup from 3:03](https://www.youtube.com/watch?v=IAyP2NJ9Jp8&t=183s)
+
+The free hosted service uses OAuth and a Telegram QR code. You don't need your own API keys. [Check what the connector can access](https://mcp-telegram.com/docs/access-model) before signing in.
+
+**Run locally** · [Quick start](#quick-start) · [Download a binary](https://github.com/mcp-telegram/mcp-telegram/releases/latest) · [Documentation](https://mcp-telegram.github.io/mcp-telegram/)
+
+Try a search on your own notes, replacing “Lighthouse” with your project name.
+
+> Search my Telegram Saved Messages for “Lighthouse”. Which deadline did I confirm? Quote the note and show its timestamp. List tentative dates separately. Don't send anything.
 
 <p align="center">
   <img src="assets/demo.gif" alt="MCP Telegram demo — connect and summarize chats in Claude" width="700">
 </p>
 
-**Telegram MCP Server** — a Model Context Protocol server that connects AI assistants like Claude and ChatGPT to Telegram via the MTProto protocol. Unlike bots, this runs as a **userbot** -- it operates under your personal Telegram account using [GramJS](https://github.com/nicedoc/gramjs), giving full access to your chats, contacts, and message history.
-
 ## Features
 
-- **Comprehensive tool coverage** -- the most full-featured Telegram MCP server available
-- **MTProto protocol** -- direct Telegram API access, not the limited Bot API
-- **Userbot** -- operates as your personal account, not a bot
+- **Personal account** — [GramJS](https://github.com/gram-js/gramjs) connects to Telegram using MTProto. You can search existing messages without exporting chats or adding a bot.
 - **Full-featured** -- messaging, reactions, polls, scheduled messages, stickers, media, contacts, and more
 - **Forum Topics** -- list topics, read per-topic messages, send to specific topics, per-topic unread counts
 - **Stickers** -- search sticker sets, browse installed/recent stickers, send stickers to any chat
@@ -44,6 +50,8 @@
 - **Works with any MCP client** -- Claude Code, Claude Desktop, ChatGPT, Cursor, VS Code, Mastra, etc.
 
 ## Prerequisites
+
+These requirements apply to the local Node.js setup below.
 
 - **Node.js** 18 or later
 - **Telegram API credentials** -- `API_ID` and `API_HASH` from [my.telegram.org](https://my.telegram.org)

@@ -10,9 +10,9 @@
 
 Search your Telegram history, catch up on a conversation, or draft a reply in ChatGPT, Claude, and other MCP clients. This open-source server connects to your personal account over MTProto.
 
-**Connect with Chatroost** · [ChatGPT setup](https://mcp-telegram.com/docs/quickstart/chatgpt?utm_source=github&utm_medium=readme&utm_campaign=find_deadline&utm_content=chatgpt) · [Claude setup](https://mcp-telegram.com/docs/quickstart/claude?utm_source=github&utm_medium=readme&utm_campaign=find_deadline&utm_content=claude) · [Watch the Windows setup from 3:03](https://www.youtube.com/watch?v=IAyP2NJ9Jp8&t=183s)
+**[Install Chatroost in ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6ac8a2e1dc6c8191b02371ae59537f48)** · [ChatGPT guide](https://mcp-telegram.com/docs/quickstart/chatgpt?utm_source=github&utm_medium=readme&utm_campaign=find_deadline&utm_content=chatgpt) · [Claude setup](https://mcp-telegram.com/docs/quickstart/claude?utm_source=github&utm_medium=readme&utm_campaign=find_deadline&utm_content=claude) · [Manual setup on Windows](https://www.youtube.com/watch?v=IAyP2NJ9Jp8&t=183s)
 
-The free hosted service uses OAuth and a Telegram QR code. You don't need your own API keys. [Check what the connector can access](https://mcp-telegram.com/docs/access-model) before signing in.
+Open the plugin in ChatGPT, select **Install plugin** if shown, then **Connect**. [Check what Chatroost can access](https://mcp-telegram.com/docs/access-model) before scanning the QR code in Telegram. The hosted service uses OAuth and needs no API keys or manual server setup.
 
 **Run locally** · [Quick start](#quick-start) · [Download a binary](https://github.com/mcp-telegram/mcp-telegram/releases/latest) · [Documentation](https://mcp-telegram.github.io/mcp-telegram/)
 

@@ -3297,15 +3297,14 @@ export class TelegramService {
       answers: pollAnswers,
       multipleChoice: options?.multipleChoice ?? false,
       quiz: options?.quiz ?? false,
+      hash: bigInt(0),
     });
     const result = await this.client.invoke(
       new Api.messages.SendMedia({
         peer,
         media: new Api.InputMediaPoll({
           poll,
-          ...(options?.quiz && options.correctAnswer != null
-            ? { correctAnswers: [Buffer.from([options.correctAnswer])] }
-            : {}),
+          ...(options?.quiz && options.correctAnswer != null ? { correctAnswers: [options.correctAnswer] } : {}),
         }),
         message: "",
         randomId: bigInt(Math.floor(Math.random() * 1e15)),
@@ -3449,8 +3448,16 @@ export class TelegramService {
         publicVoters: originalPoll.publicVoters,
         multipleChoice: originalPoll.multipleChoice,
         quiz: originalPoll.quiz,
+        openAnswers: originalPoll.openAnswers,
+        revotingDisabled: originalPoll.revotingDisabled,
+        shuffleAnswers: originalPoll.shuffleAnswers,
+        hideResultsUntilClose: originalPoll.hideResultsUntilClose,
+        creator: originalPoll.creator,
+        subscribersOnly: originalPoll.subscribersOnly,
         closePeriod: originalPoll.closePeriod,
         closeDate: originalPoll.closeDate,
+        countriesIso2: originalPoll.countriesIso2,
+        hash: originalPoll.hash,
       });
 
       // Step 3: edit message to close poll

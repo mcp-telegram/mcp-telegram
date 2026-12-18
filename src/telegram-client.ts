@@ -1966,8 +1966,8 @@ export class TelegramService {
     let cursor: ForumTopicsCursor = from ?? { offsetDate: 0, offsetId: 0, offsetTopic: 0 };
     for (let page = 0; page < FORUM_READ_MAX_PAGES; page++) {
       const result = await this.client.invoke(
-        new Api.channels.GetForumTopics({
-          channel,
+        new Api.messages.GetForumTopics({
+          peer: channel,
           limit: pageSize,
           offsetDate: cursor.offsetDate,
           offsetId: cursor.offsetId,
@@ -3630,8 +3630,8 @@ export class TelegramService {
     const entity = await this.resolveChat(chatId);
     if (!(entity instanceof Api.Channel)) throw new Error("Forum topics are only available in supergroups");
     const result = await this.client.invoke(
-      new Api.channels.GetForumTopics({
-        channel: entity,
+      new Api.messages.GetForumTopics({
+        peer: entity,
         limit,
         offsetTopic: 0,
         offsetDate: 0,
@@ -4763,8 +4763,8 @@ export class TelegramService {
       }
       const randomId = bigInt(Math.floor(Math.random() * 1e15));
       const result = await this.client?.invoke(
-        new Api.channels.CreateForumTopic({
-          channel: entity,
+        new Api.messages.CreateForumTopic({
+          peer: entity,
           title,
           iconColor,
           iconEmojiId: iconEmojiId ? bigInt(iconEmojiId) : undefined,
@@ -4811,8 +4811,8 @@ export class TelegramService {
         throw new Error("Forum topics are only available in forum supergroups");
       }
       await this.client?.invoke(
-        new Api.channels.EditForumTopic({
-          channel: entity,
+        new Api.messages.EditForumTopic({
+          peer: entity,
           topicId,
           title: options.title,
           iconEmojiId: options.iconEmojiId ? bigInt(options.iconEmojiId) : undefined,
@@ -4831,8 +4831,8 @@ export class TelegramService {
         throw new Error("Forum topics are only available in forum supergroups");
       }
       await this.client?.invoke(
-        new Api.channels.DeleteTopicHistory({
-          channel: entity,
+        new Api.messages.DeleteTopicHistory({
+          peer: entity,
           topMsgId: topicId,
         }),
       );

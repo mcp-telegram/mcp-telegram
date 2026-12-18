@@ -85,7 +85,7 @@ function makeService(opts: {
       return true;
     },
     invoke: async (req: unknown) => {
-      if (req instanceof Api.channels.GetForumTopics) {
+      if (req instanceof Api.messages.GetForumTopics) {
         calls.push({
           kind: "getTopics",
           detail: { offsetTopic: req.offsetTopic, offsetId: req.offsetId, offsetDate: req.offsetDate },

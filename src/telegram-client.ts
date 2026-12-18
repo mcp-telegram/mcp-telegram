@@ -3755,7 +3755,8 @@ export class TelegramService {
 
     if (inviteMatch) {
       const result = await this.client.invoke(new Api.messages.ImportChatInvite({ hash: inviteMatch[1] }));
-      const chat = (result as Api.Updates).chats?.[0];
+      const updates = result instanceof Api.messages.ChatInviteJoinResultOk ? result.updates : undefined;
+      const chat = (updates as Api.Updates | undefined)?.chats?.[0];
       if (!chat) throw new Error("Failed to join via invite link");
       return {
         id: chat.id.toString(),

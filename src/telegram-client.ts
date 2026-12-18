@@ -3582,10 +3582,17 @@ export class TelegramService {
     const client = this.client;
     return this.rateLimiter.execute(async () => {
       const randomId = generateRandomBigInt();
-      const params: Record<string, unknown> = { peer, msgId: messageId, count, randomId };
-      if (opts?.private !== undefined) params.private = opts.private;
-      // biome-ignore lint/suspicious/noExplicitAny: dynamic params for optional `private` field
-      await client.invoke(new Api.messages.SendPaidReaction(params as any));
+      await client.invoke(
+        new Api.messages.SendPaidReaction({
+          peer,
+          msgId: messageId,
+          count,
+          randomId,
+          ...(opts?.private !== undefined && {
+            private: opts.private ? new Api.PaidReactionPrivacyAnonymous() : new Api.PaidReactionPrivacyDefault(),
+          }),
+        }),
+      );
       return { count };
     }, `sendPaidReaction ${chatId}/${messageId}`);
   }
@@ -3595,7 +3602,13 @@ export class TelegramService {
     const peer = await this.resolvePeer(chatId);
     const client = this.client;
     await this.rateLimiter.execute(async () => {
-      await client.invoke(new Api.messages.TogglePaidReactionPrivacy({ peer, msgId: messageId, private: privateFlag }));
+      await client.invoke(
+        new Api.messages.TogglePaidReactionPrivacy({
+          peer,
+          msgId: messageId,
+          private: privateFlag ? new Api.PaidReactionPrivacyAnonymous() : new Api.PaidReactionPrivacyDefault(),
+        }),
+      );
     }, `togglePaidReactionPrivacy ${chatId}/${messageId}`);
   }
 
@@ -3612,7 +3625,7 @@ export class TelegramService {
       }
       for (const u of list) {
         if (u instanceof Api.UpdatePaidReactionPrivacy) {
-          return { private: Boolean(u.private) };
+          return { private: u.private instanceof Api.PaidReactionPrivacyAnonymous };
         }
       }
       return { private: false };

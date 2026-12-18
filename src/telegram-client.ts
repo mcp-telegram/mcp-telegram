@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import bigInt from "big-integer";
 import QRCode from "qrcode";
 import { MTProxyTransport, SocksTransport, TelegramClient, type Transport, WebSocketTransport } from "teleproto";
+import { _parseMessageText } from "teleproto/client/messageParse.js";
 import { CustomFile } from "teleproto/client/uploads.js";
 import { Logger, LogLevel } from "teleproto/extensions/Logger.js";
 import { computeCheck } from "teleproto/Password.js";
@@ -1053,14 +1054,7 @@ export class TelegramService {
         let parsedText = text;
         let entities: Api.TypeMessageEntity[] | undefined;
         if (parseMode) {
-          // biome-ignore lint/suspicious/noExplicitAny: GramJS internal helper, no public typing
-          const parser = (client as unknown as any)._parseMessageText;
-          if (typeof parser !== "function") {
-            throw new Error(
-              "GramJS version incompatible: parseMode not supported in quoteText/effect code path. Omit parseMode or upgrade GramJS.",
-            );
-          }
-          [parsedText, entities] = await parser.call(client, text, parseMode === "html" ? "html" : "md");
+          [parsedText, entities] = await _parseMessageText(client, text, parseMode === "html" ? "html" : "md");
         }
         const result = await client.invoke(
           new Api.messages.SendMessage({
@@ -6191,10 +6185,7 @@ export class TelegramService {
     parseMode?: "md" | "html",
   ): Promise<{ text: string; entities?: Api.TypeMessageEntity[] }> {
     if (!this.client || !parseMode) return { text };
-    // biome-ignore lint/suspicious/noExplicitAny: internal GramJS API
-    const parser = (this.client as any)._parseMessageText?.bind(this.client);
-    if (!parser) return { text };
-    const [parsedText, entities] = await parser(text, parseMode === "md" ? "markdown" : "html");
+    const [parsedText, entities] = await _parseMessageText(this.client, text, parseMode === "md" ? "markdown" : "html");
     return { text: parsedText, entities: entities?.length ? entities : undefined };
   }
 
@@ -6811,11 +6802,7 @@ export class TelegramService {
       let caption = opts.caption;
       let entities: Api.TypeMessageEntity[] | undefined;
       if (opts.caption && opts.parseMode) {
-        // biome-ignore lint/suspicious/noExplicitAny: GramJS internal helper, no public typing
-        const parser = (client as unknown as any)._parseMessageText;
-        if (typeof parser === "function") {
-          [caption, entities] = await parser.call(client, opts.caption, opts.parseMode === "html" ? "html" : "md");
-        }
+        [caption, entities] = await _parseMessageText(client, opts.caption, opts.parseMode === "html" ? "html" : "md");
       }
       const result = await client.invoke(
         new Api.stories.SendStory({
@@ -6877,11 +6864,11 @@ export class TelegramService {
       if (opts.caption !== undefined) {
         changed.push("caption");
         if (opts.caption && opts.parseMode) {
-          // biome-ignore lint/suspicious/noExplicitAny: GramJS internal helper, no public typing
-          const parser = (client as unknown as any)._parseMessageText;
-          if (typeof parser === "function") {
-            [caption, entities] = await parser.call(client, opts.caption, opts.parseMode === "html" ? "html" : "md");
-          }
+          [caption, entities] = await _parseMessageText(
+            client,
+            opts.caption,
+            opts.parseMode === "html" ? "html" : "md",
+          );
         }
       }
       let privacyRules: Api.TypeInputPrivacyRule[] | undefined;

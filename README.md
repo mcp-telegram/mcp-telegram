@@ -86,6 +86,7 @@ A QR code will appear in the terminal. Open Telegram on your phone, go to **Sett
 > The password is only used locally to answer Telegram's SRP challenge and is never persisted.
 
 > **Local files:** tools that upload a file (`telegram-send-file`, `telegram-send-voice`, `telegram-send-album`, stories, profile and group photos) read files under your home folder and temp folders, and downloads are saved to `Downloads`, `Desktop`, `Documents` or temp folders. Hidden files and folders (`~/.ssh`, `~/.mcp-telegram`, ...), `~/Library`, `~/AppData` and the session file are always refused, and an existing file is never overwritten (`name (1).ext` is used). To use other folders, list them in `MCP_TELEGRAM_FILE_DIRS` (separated by `:`, or `;` on Windows); this replaces the defaults.
+> `telegram-export-chat` streams chat history to JSONL or Markdown and returns the saved path and message count. It uses the OS temp folder by default. If `MCP_TELEGRAM_FILE_DIRS` excludes that folder, provide an `outputPath` in an allowed folder.
 
 ### 3. Add to Claude
 
@@ -366,14 +367,14 @@ const telegramMcp = new MCPClient({
 
 ## Tools
 
-All tools are auto-discoverable via MCP — your AI client will see the full list with parameters and descriptions when connected.
+All 185 tools are auto-discoverable via MCP — your AI client will see the full list with parameters and descriptions when connected.
 
 | Category | Tools |
 |----------|-------|
 | **Auth** | `telegram-status`, `telegram-login`, `telegram-logout` |
 | **Messaging** | `telegram-send-message` (incl. `quoteText` for verbatim reply quotes and Premium message `effect`), `telegram-edit-message`, `telegram-delete-message`, `telegram-forward-message`, `telegram-send-scheduled`, `telegram-send-typing`, `telegram-translate-message`, `telegram-get-message-link` |
 | **Scheduled** | `telegram-get-scheduled`, `telegram-delete-scheduled` |
-| **Reading** | `telegram-list-chats`, `telegram-read-messages`, `telegram-search-messages`, `telegram-search-global`, `telegram-search-chats`, `telegram-get-unread`, `telegram-mark-as-read`, `telegram-get-replies`, `telegram-get-unread-mentions`, `telegram-get-unread-reactions`, `telegram-get-saved-dialogs` |
+| **Reading** | `telegram-list-chats`, `telegram-read-messages`, `telegram-export-chat`, `telegram-search-messages`, `telegram-search-global`, `telegram-search-chats`, `telegram-get-unread`, `telegram-mark-as-read`, `telegram-get-replies`, `telegram-get-unread-mentions`, `telegram-get-unread-reactions`, `telegram-get-saved-dialogs` |
 | **Drafts** | `telegram-save-draft`, `telegram-get-drafts`, `telegram-clear-drafts` |
 | **Forum Topics** | `telegram-list-topics`, `telegram-read-topic-messages`, `telegram-create-topic`, `telegram-edit-topic`, `telegram-delete-topic` |
 | **Polls** | `telegram-create-poll` |
@@ -445,6 +446,7 @@ src/
   tools/              -- Modular tool definitions
     auth.ts           -- Connection & login
     messages.ts       -- Send, read, search, edit, delete, forward; inline bots; real-time polling
+    export.ts         -- Stream chat history to JSONL or Markdown
     chats.ts          -- Chat listing, group management, admin toggles, stats
     contacts.ts       -- Contacts, profiles, moderation
     media.ts          -- Files, photos, downloads

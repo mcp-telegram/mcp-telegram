@@ -5,7 +5,7 @@ const DOCS_VERSION = `v${version}`;
 
 // Keep in sync with the generated manifest: `npm run build && node dist/manifest.js /tmp/manifest.json`
 // then read `.toolCount` (same number as the rows in docs/**/tools/reference.md).
-const TOOL_COUNT = 184;
+const TOOL_COUNT = 185;
 
 const enNav = [
   { text: "Guide", link: "/getting-started/credentials" },
@@ -207,7 +207,7 @@ export default defineConfig({
       label: "Русский",
       lang: "ru",
       title: "Telegram MCP Server — документация по self-hosted",
-      description: `Документация по самостоятельному запуску open-source Telegram MCP Server: установка npm-пакета или Docker-образа, вход по MTProto, подключение к Claude, ChatGPT, Cursor и Codex. ${TOOL_COUNT} инструмент userbot: сообщения, медиа, реакции, опросы, истории. Облачная версия — на mcp-telegram.com.`,
+      description: `Документация по самостоятельному запуску open-source Telegram MCP Server: установка npm-пакета или Docker-образа, вход по MTProto, подключение к Claude, ChatGPT, Cursor и Codex. ${TOOL_COUNT} инструментов userbot: сообщения, медиа, реакции, опросы, истории. Облачная версия — на mcp-telegram.com.`,
       themeConfig: {
         nav: ruNav,
         sidebar: ruSidebar,

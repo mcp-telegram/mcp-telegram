@@ -1176,7 +1176,7 @@ export function summarizeStarsTransaction(tx: Api.TypeStarsTransaction): StarsTr
   const t = tx as Api.StarsTransaction;
   return {
     id: t.id,
-    stars: summarizeStarsAmount(t.stars),
+    stars: summarizeStarsAmount(t.amount),
     date: t.date,
     peer: summarizeStarsTransactionPeer(t.peer),
     refund: t.refund,

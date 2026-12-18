@@ -34,7 +34,7 @@ describe("TelegramService.getStarsTransactions", () => {
           history: [
             new Api.StarsTransaction({
               id: "tx-A",
-              stars: new Api.StarsAmount({ amount: bigInt(25), nanos: 0 }),
+              amount: new Api.StarsAmount({ amount: bigInt(25), nanos: 0 }),
               date: 1710000000,
               peer: new Api.StarsTransactionPeerAppStore(),
             }),

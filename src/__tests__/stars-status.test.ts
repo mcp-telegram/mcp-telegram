@@ -67,7 +67,7 @@ describe("summarizeStarsTransaction", () => {
   it("maps core fields and flags", () => {
     const tx = new Api.StarsTransaction({
       id: "tx-1",
-      stars: new Api.StarsAmount({ amount: bigInt(500), nanos: 0 }),
+      amount: new Api.StarsAmount({ amount: bigInt(500), nanos: 0 }),
       date: 1710000000,
       peer: new Api.StarsTransactionPeerAppStore(),
       refund: true,
@@ -122,7 +122,7 @@ describe("summarizeStarsStatus", () => {
       history: [
         new Api.StarsTransaction({
           id: "t1",
-          stars: new Api.StarsAmount({ amount: bigInt(10), nanos: 0 }),
+          amount: new Api.StarsAmount({ amount: bigInt(10), nanos: 0 }),
           date: 1,
           peer: new Api.StarsTransactionPeerPremiumBot(),
         }),

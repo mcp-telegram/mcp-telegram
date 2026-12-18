@@ -4176,7 +4176,7 @@ export class TelegramService {
     const peer = await this.client.getInputEntity(resolved);
     await this.client.invoke(
       new Api.account.UpdateNotifySettings({
-        peer: new Api.InputNotifyPeer({ peer }),
+        peer,
         settings: new Api.InputPeerNotifySettings({ muteUntil }),
       }),
     );
@@ -4204,7 +4204,7 @@ export class TelegramService {
       if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
       await this.client?.invoke(
         new Api.messages.ToggleDialogPin({
-          peer: new Api.InputDialogPeer({ peer }),
+          peer,
           pinned: pin,
         }),
       );
@@ -4219,7 +4219,7 @@ export class TelegramService {
       if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
       await this.client?.invoke(
         new Api.messages.MarkDialogUnread({
-          peer: new Api.InputDialogPeer({ peer }),
+          peer,
           unread,
         }),
       );

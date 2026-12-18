@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import bigInt from "big-integer";
 import { Api } from "teleproto/tl/index.js";
-import type { SavedMusicResponse } from "./tl/saved-music.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
 /**
@@ -920,8 +919,12 @@ export type SavedMusicSummary = {
  * `id` and `size` are big-integer instances and must be stringified: JSON.stringify emits
  * `{}` for them otherwise.
  */
-export function summarizeSavedMusic(response: SavedMusicResponse, offset: number): SavedMusicSummary {
-  const tracks: SavedMusicTrack[] = response.documents.map((doc) => {
+export function summarizeSavedMusic(response: Api.users.TypeSavedMusic, offset: number): SavedMusicSummary {
+  const documents =
+    response instanceof Api.users.SavedMusic
+      ? response.documents.filter((doc): doc is Api.Document => doc instanceof Api.Document)
+      : [];
+  const tracks: SavedMusicTrack[] = documents.map((doc) => {
     const track: SavedMusicTrack = { id: doc.id.toString() };
     if (doc.mimeType) track.mimeType = doc.mimeType;
     if (doc.size !== undefined) track.size = doc.size.toString();
@@ -943,7 +946,7 @@ export function summarizeSavedMusic(response: SavedMusicResponse, offset: number
   });
 
   const out: SavedMusicSummary = { count: response.count, tracks };
-  if (response.notModified) out.notModified = true;
+  if (response instanceof Api.users.SavedMusicNotModified) out.notModified = true;
   // Derive the page boundary from `count`, not `tracks.length < limit` — the two disagree
   // when the server short-pages a non-final page.
   const consumed = offset + tracks.length;

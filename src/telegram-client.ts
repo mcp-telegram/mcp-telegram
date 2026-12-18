@@ -108,8 +108,6 @@ import {
   summarizeUpdatesDifference,
   topicReplyOptions,
 } from "./telegram-helpers.js";
-import type { SavedMusicResponse } from "./tl/saved-music.js";
-import { GetSavedMusicRequest } from "./tl/saved-music.js";
 import { VERSION } from "./version.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
@@ -3002,12 +3000,7 @@ export class TelegramService {
     const id = getInputUser(await this.client.getInputEntity(resolved));
     return this.rateLimiter.execute(
       async () => {
-        const request = new GetSavedMusicRequest(id, offset, limit);
-        // invoke() is typed over a closed union of generated classes, which a hand-rolled
-        // request cannot join; the outbound cast collapses the return type, so restore it.
-        const response = (await this.client?.invoke(request as unknown as Api.AnyRequest)) as
-          | SavedMusicResponse
-          | undefined;
+        const response = await this.client?.api.users.getSavedMusic({ id, offset, limit, hash: bigInt(0) });
         if (!response) throw new Error("users.getSavedMusic returned nothing");
         return summarizeSavedMusic(response, offset);
       },

@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import bigInt from "big-integer";
-import { CustomFile } from "telegram/client/uploads.js";
-import { Api } from "telegram/tl/index.js";
-import { getAttributes } from "telegram/Utils.js";
+import { CustomFile } from "teleproto/client/uploads.js";
+import { Api } from "teleproto/tl/index.js";
+import { getAttributes } from "teleproto/Utils.js";
 import { TelegramService } from "../telegram-client.js";
 import {
   buildReplyTo,

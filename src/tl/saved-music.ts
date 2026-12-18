@@ -1,7 +1,7 @@
 import bigInt from "big-integer";
-import type { BinaryReader } from "telegram/extensions/BinaryReader.js";
-import { toSignedLittleBuffer } from "telegram/Helpers.js";
-import { Api } from "telegram/tl/index.js";
+import type { BinaryReader } from "teleproto/extensions/BinaryReader.js";
+import { toSignedLittleBuffer } from "teleproto/Helpers.js";
+import { Api } from "teleproto/tl/index.js";
 
 /**
  * Hand-rolled TL for `users.getSavedMusic` — the songs pinned to a Telegram profile.

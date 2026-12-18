@@ -5,14 +5,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import bigInt from "big-integer";
 import QRCode from "qrcode";
-import { TelegramClient } from "telegram";
-import { CustomFile } from "telegram/client/uploads.js";
-import { Logger, LogLevel } from "telegram/extensions/Logger.js";
-import type { ProxyInterface } from "telegram/network/connection/TCPMTProxy.js";
-import { computeCheck } from "telegram/Password.js";
-import { StringSession } from "telegram/sessions/index.js";
-import { Api } from "telegram/tl/index.js";
-import { getInputUser, getPeerId } from "telegram/Utils.js";
+import { TelegramClient } from "teleproto";
+import { CustomFile } from "teleproto/client/uploads.js";
+import { Logger, LogLevel } from "teleproto/extensions/Logger.js";
+import type { ProxyInterface } from "teleproto/network/connection/TCPMTProxy.js";
+import { computeCheck } from "teleproto/Password.js";
+import { StringSession } from "teleproto/sessions/index.js";
+import { Api } from "teleproto/tl/index.js";
+import { getInputUser, getPeerId } from "teleproto/Utils.js";
 import { secureSessionDir } from "./lock.js";
 import {
   describeMessageMedia,

@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { afterEach, describe, it } from "node:test";
-import { TelegramClient } from "telegram";
-import { Api } from "telegram/tl/index.js";
+import { TelegramClient } from "teleproto";
+import { Api } from "teleproto/tl/index.js";
 import { resolveClientInfo, TelegramService } from "../telegram-client.js";
 import { VERSION } from "../version.js";
 

@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { summarizeEmojiStatus, summarizePeer } from "../../src/telegram-helpers.js";
 
 // ─── Minimal MCP server stub ───────────────────────────────────────────────
@@ -110,7 +110,7 @@ describe("Business hours day→minute conversion (via setBusinessWorkHours)", ()
       invoke: async (req: unknown) => {
         invoked.push(req as Api.account.UpdateBusinessWorkHours);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -175,7 +175,7 @@ describe("TelegramService.setEmojiStatus", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -195,7 +195,7 @@ describe("TelegramService.setEmojiStatus", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -225,7 +225,7 @@ describe("TelegramService.clearRecentEmojiStatuses", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -246,7 +246,7 @@ describe("TelegramService.setBirthday", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -268,7 +268,7 @@ describe("TelegramService.setBirthday", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -289,7 +289,7 @@ describe("TelegramService.setProfileColor", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -311,7 +311,7 @@ describe("TelegramService.setBusinessLocation (clear)", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -329,7 +329,7 @@ describe("TelegramService.setBusinessLocation (clear)", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -352,7 +352,7 @@ describe("TelegramService.setBusinessWorkHours", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -372,7 +372,7 @@ describe("TelegramService.setBusinessWorkHours", () => {
       invoke: async (req: unknown) => {
         invoked.push(req);
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -403,7 +403,7 @@ describe("TelegramService.resolveBusinessChatLink", () => {
         chats: [],
         users: [],
       }),
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -427,7 +427,7 @@ describe("TelegramService.deleteProfilePhotos", () => {
         if (req instanceof Api.photos.GetUserPhotos) return { photos: [] };
         throw new Error("unexpected invoke");
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -464,7 +464,7 @@ describe("TelegramService.deleteProfilePhotos", () => {
         }
         throw new Error("unexpected invoke");
       },
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -483,7 +483,7 @@ describe("TelegramService.listEmojiStatuses", () => {
     const svc = Object.create(TelegramService.prototype) as InstanceType<typeof TelegramService>;
     svc.client = {
       invoke: async () => ({ className: "account.EmojiStatusesNotModified" }),
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -501,7 +501,7 @@ describe("TelegramService.listEmojiStatuses", () => {
         className: "account.EmojiStatuses",
         statuses: [new Api.EmojiStatus({ documentId: BigInt("999"), until: undefined })],
       }),
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),
@@ -526,7 +526,7 @@ describe("TelegramService.createBusinessChatLink", () => {
         views: 0,
         entities: [],
       }),
-    } as unknown as import("telegram").TelegramClient;
+    } as unknown as import("teleproto").TelegramClient;
     svc.connected = true;
     svc.rateLimiter = {
       execute: (fn: () => unknown) => fn(),

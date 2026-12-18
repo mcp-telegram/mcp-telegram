@@ -1,4 +1,4 @@
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 
 /** Cap for Instant View text: enough to tell what the page is about, small enough for a message list. */
 export const INSTANT_VIEW_TEXT_LIMIT = 1500;

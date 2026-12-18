@@ -1,8 +1,8 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { BinaryReader } from "telegram/extensions/BinaryReader.js";
-import { Api } from "telegram/tl/index.js";
+import { BinaryReader } from "teleproto/extensions/BinaryReader.js";
+import { Api } from "teleproto/tl/index.js";
 import { summarizeSavedMusic } from "../telegram-client.js";
 import { GetSavedMusicRequest } from "../tl/saved-music.js";
 

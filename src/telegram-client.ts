@@ -5,10 +5,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import bigInt from "big-integer";
 import QRCode from "qrcode";
-import { TelegramClient } from "teleproto";
+import { MTProxyTransport, SocksTransport, TelegramClient, type Transport, WebSocketTransport } from "teleproto";
 import { CustomFile } from "teleproto/client/uploads.js";
 import { Logger, LogLevel } from "teleproto/extensions/Logger.js";
-import type { ProxyInterface } from "teleproto/network/connection/TCPMTProxy.js";
 import { computeCheck } from "teleproto/Password.js";
 import { StringSession } from "teleproto/sessions/index.js";
 import { Api } from "teleproto/tl/index.js";
@@ -355,24 +354,24 @@ export async function completeTwoFactorLogin(
   }
 }
 
-function resolveProxy(): ProxyInterface | undefined {
+function resolveProxy(): Transport | undefined {
   const ip = process.env.TELEGRAM_PROXY_IP;
   const port = process.env.TELEGRAM_PROXY_PORT;
   if (!ip || !port) return undefined;
 
   const secret = process.env.TELEGRAM_PROXY_SECRET;
   if (secret) {
-    return { ip, port: Number(port), secret, MTProxy: true as const };
+    return new MTProxyTransport({ host: ip, port: Number(port), secret });
   }
 
   const socksType = Number(process.env.TELEGRAM_PROXY_SOCKS_TYPE || "5");
-  return {
-    ip,
+  return new SocksTransport({
+    host: ip,
     port: Number(port),
-    socksType: socksType as 4 | 5,
+    version: socksType as 4 | 5,
     ...(process.env.TELEGRAM_PROXY_USERNAME && { username: process.env.TELEGRAM_PROXY_USERNAME }),
     ...(process.env.TELEGRAM_PROXY_PASSWORD && { password: process.env.TELEGRAM_PROXY_PASSWORD }),
-  };
+  });
 }
 
 // When true, gramJS uses port 443 instead of the default 80 for the MTProto
@@ -406,7 +405,7 @@ export function resolveClientInfo(info: TelegramClientInfo = {}): {
   };
 }
 
-function resolveUseWSS(proxy: ProxyInterface | undefined): boolean {
+function resolveUseWSS(proxy: Transport | undefined): boolean {
   const useWSS = process.env.TELEGRAM_USE_WSS === "true";
   if (useWSS && proxy) {
     console.error(
@@ -736,10 +735,9 @@ export class TelegramService {
     const proxy = resolveProxy();
     this.client = new TelegramClient(session, this.apiId, this.apiHash, {
       connectionRetries: 5,
-      useWSS: resolveUseWSS(proxy),
       baseLogger: resolveBaseLogger(),
       ...this.clientInfo,
-      ...(proxy && { proxy }),
+      transport: resolveUseWSS(proxy) ? new WebSocketTransport() : proxy,
     });
 
     try {
@@ -871,10 +869,9 @@ export class TelegramService {
     const proxy = resolveProxy();
     const client = new TelegramClient(session, this.apiId, this.apiHash, {
       connectionRetries: 5,
-      useWSS: resolveUseWSS(proxy),
       baseLogger: resolveBaseLogger(),
       ...this.clientInfo,
-      ...(proxy && { proxy }),
+      transport: resolveUseWSS(proxy) ? new WebSocketTransport() : proxy,
     });
 
     try {

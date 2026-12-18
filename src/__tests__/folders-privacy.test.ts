@@ -1,8 +1,8 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram";
-import { getPeerId } from "telegram/Utils.js";
+import { Api } from "teleproto";
+import { getPeerId } from "teleproto/Utils.js";
 import { formatChatFolder } from "../telegram-client.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -19,7 +19,7 @@ async function makeSvc(onInvoke?: (req: unknown) => unknown) {
       return onInvoke ? onInvoke(req) : undefined;
     },
     getInputEntity: async (p: unknown) => p,
-  } as unknown as import("telegram").TelegramClient;
+  } as unknown as import("teleproto").TelegramClient;
   svc.connected = true;
   svc.rateLimiter = {
     execute: (fn: () => unknown) => fn(),

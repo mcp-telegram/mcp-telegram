@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { extractPeerId, extractPollMediaFromUpdates, summarizePoll, TelegramService } from "../telegram-client.js";
 
 // ─── Mock helpers ─────────────────────────────────────────────────────────────
@@ -456,7 +456,7 @@ describe("TelegramService.sendPaidReaction", () => {
     );
     await service.sendPaidReaction("@chat", 1, 3, { private: true });
     const req = invocations[0] as Record<string, unknown>;
-    assert.strictEqual(req.private, true);
+    assert.ok(req.private instanceof Api.PaidReactionPrivacyAnonymous);
   });
 
   it("sets private=false when explicitly public", async () => {
@@ -467,7 +467,7 @@ describe("TelegramService.sendPaidReaction", () => {
     );
     await service.sendPaidReaction("@chat", 1, 1, { private: false });
     const req = invocations[0] as Record<string, unknown>;
-    assert.strictEqual(req.private, false);
+    assert.ok(req.private instanceof Api.PaidReactionPrivacyDefault);
   });
 });
 
@@ -476,7 +476,7 @@ describe("TelegramService.sendPaidReaction", () => {
 describe("TelegramService.getPaidReactionPrivacy", () => {
   it("returns private=true from UpdatePaidReactionPrivacy", async () => {
     const invocations: unknown[] = [];
-    const update = new Api.UpdatePaidReactionPrivacy({ private: true });
+    const update = new Api.UpdatePaidReactionPrivacy({ private: new Api.PaidReactionPrivacyAnonymous() });
     const updates = new Api.Updates({
       updates: [update],
       users: [],

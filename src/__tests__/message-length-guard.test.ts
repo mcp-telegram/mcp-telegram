@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { HTMLParser } from "telegram/extensions/html.js";
+import { HTMLParser } from "teleproto/extensions/html.js";
 import { checkMessageLength, MAX_MESSAGE_LENGTH } from "../tools/shared.js";
 
 /**

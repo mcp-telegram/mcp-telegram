@@ -5,14 +5,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import bigInt from "big-integer";
 import QRCode from "qrcode";
-import { TelegramClient } from "telegram";
-import { CustomFile } from "telegram/client/uploads.js";
-import { Logger, LogLevel } from "telegram/extensions/Logger.js";
-import type { ProxyInterface } from "telegram/network/connection/TCPMTProxy.js";
-import { computeCheck } from "telegram/Password.js";
-import { StringSession } from "telegram/sessions/index.js";
-import { Api } from "telegram/tl/index.js";
-import { getInputUser, getPeerId } from "telegram/Utils.js";
+import { MTProxyTransport, SocksTransport, TelegramClient, type Transport, WebSocketTransport } from "teleproto";
+import { _parseMessageText } from "teleproto/client/messageParse.js";
+import { CustomFile } from "teleproto/client/uploads.js";
+import { Logger, LogLevel } from "teleproto/extensions/Logger.js";
+import { computeCheck } from "teleproto/Password.js";
+import { StringSession } from "teleproto/sessions/index.js";
+import { Api } from "teleproto/tl/index.js";
+import { getInputUser, getPeerId } from "teleproto/Utils.js";
 import { secureSessionDir } from "./lock.js";
 import {
   describeMessageMedia,
@@ -77,6 +77,7 @@ import {
   extractPollMediaFromUpdates,
   extractStoryIdFromUpdates,
   generateRandomBigInt,
+  keyboardButtonType,
   mergeBannedRights,
   reactionToEmoji,
   summarizeAllStories,
@@ -107,8 +108,6 @@ import {
   summarizeUpdatesDifference,
   topicReplyOptions,
 } from "./telegram-helpers.js";
-import type { SavedMusicResponse } from "./tl/saved-music.js";
-import { GetSavedMusicRequest } from "./tl/saved-music.js";
 import { VERSION } from "./version.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
@@ -354,24 +353,24 @@ export async function completeTwoFactorLogin(
   }
 }
 
-function resolveProxy(): ProxyInterface | undefined {
+function resolveProxy(): Transport | undefined {
   const ip = process.env.TELEGRAM_PROXY_IP;
   const port = process.env.TELEGRAM_PROXY_PORT;
   if (!ip || !port) return undefined;
 
   const secret = process.env.TELEGRAM_PROXY_SECRET;
   if (secret) {
-    return { ip, port: Number(port), secret, MTProxy: true as const };
+    return new MTProxyTransport({ host: ip, port: Number(port), secret });
   }
 
   const socksType = Number(process.env.TELEGRAM_PROXY_SOCKS_TYPE || "5");
-  return {
-    ip,
+  return new SocksTransport({
+    host: ip,
     port: Number(port),
-    socksType: socksType as 4 | 5,
+    version: socksType as 4 | 5,
     ...(process.env.TELEGRAM_PROXY_USERNAME && { username: process.env.TELEGRAM_PROXY_USERNAME }),
     ...(process.env.TELEGRAM_PROXY_PASSWORD && { password: process.env.TELEGRAM_PROXY_PASSWORD }),
-  };
+  });
 }
 
 // When true, gramJS uses port 443 instead of the default 80 for the MTProto
@@ -405,7 +404,7 @@ export function resolveClientInfo(info: TelegramClientInfo = {}): {
   };
 }
 
-function resolveUseWSS(proxy: ProxyInterface | undefined): boolean {
+function resolveUseWSS(proxy: Transport | undefined): boolean {
   const useWSS = process.env.TELEGRAM_USE_WSS === "true";
   if (useWSS && proxy) {
     console.error(
@@ -735,10 +734,9 @@ export class TelegramService {
     const proxy = resolveProxy();
     this.client = new TelegramClient(session, this.apiId, this.apiHash, {
       connectionRetries: 5,
-      useWSS: resolveUseWSS(proxy),
       baseLogger: resolveBaseLogger(),
       ...this.clientInfo,
-      ...(proxy && { proxy }),
+      transport: resolveUseWSS(proxy) ? new WebSocketTransport() : proxy,
     });
 
     try {
@@ -870,10 +868,9 @@ export class TelegramService {
     const proxy = resolveProxy();
     const client = new TelegramClient(session, this.apiId, this.apiHash, {
       connectionRetries: 5,
-      useWSS: resolveUseWSS(proxy),
       baseLogger: resolveBaseLogger(),
       ...this.clientInfo,
-      ...(proxy && { proxy }),
+      transport: resolveUseWSS(proxy) ? new WebSocketTransport() : proxy,
     });
 
     try {
@@ -1055,14 +1052,7 @@ export class TelegramService {
         let parsedText = text;
         let entities: Api.TypeMessageEntity[] | undefined;
         if (parseMode) {
-          // biome-ignore lint/suspicious/noExplicitAny: GramJS internal helper, no public typing
-          const parser = (client as unknown as any)._parseMessageText;
-          if (typeof parser !== "function") {
-            throw new Error(
-              "GramJS version incompatible: parseMode not supported in quoteText/effect code path. Omit parseMode or upgrade GramJS.",
-            );
-          }
-          [parsedText, entities] = await parser.call(client, text, parseMode === "html" ? "html" : "md");
+          [parsedText, entities] = await _parseMessageText(client, text, parseMode === "html" ? "html" : "md");
         }
         const result = await client.invoke(
           new Api.messages.SendMessage({
@@ -1966,8 +1956,8 @@ export class TelegramService {
     let cursor: ForumTopicsCursor = from ?? { offsetDate: 0, offsetId: 0, offsetTopic: 0 };
     for (let page = 0; page < FORUM_READ_MAX_PAGES; page++) {
       const result = await this.client.invoke(
-        new Api.channels.GetForumTopics({
-          channel,
+        new Api.messages.GetForumTopics({
+          peer: channel,
           limit: pageSize,
           offsetDate: cursor.offsetDate,
           offsetId: cursor.offsetId,
@@ -3010,12 +3000,7 @@ export class TelegramService {
     const id = getInputUser(await this.client.getInputEntity(resolved));
     return this.rateLimiter.execute(
       async () => {
-        const request = new GetSavedMusicRequest(id, offset, limit);
-        // invoke() is typed over a closed union of generated classes, which a hand-rolled
-        // request cannot join; the outbound cast collapses the return type, so restore it.
-        const response = (await this.client?.invoke(request as unknown as Api.AnyRequest)) as
-          | SavedMusicResponse
-          | undefined;
+        const response = await this.client?.api.users.getSavedMusic({ id, offset, limit, hash: bigInt(0) });
         if (!response) throw new Error("users.getSavedMusic returned nothing");
         return summarizeSavedMusic(response, offset);
       },
@@ -3297,15 +3282,14 @@ export class TelegramService {
       answers: pollAnswers,
       multipleChoice: options?.multipleChoice ?? false,
       quiz: options?.quiz ?? false,
+      hash: bigInt(0),
     });
     const result = await this.client.invoke(
       new Api.messages.SendMedia({
         peer,
         media: new Api.InputMediaPoll({
           poll,
-          ...(options?.quiz && options.correctAnswer != null
-            ? { correctAnswers: [Buffer.from([options.correctAnswer])] }
-            : {}),
+          ...(options?.quiz && options.correctAnswer != null ? { correctAnswers: [options.correctAnswer] } : {}),
         }),
         message: "",
         randomId: bigInt(Math.floor(Math.random() * 1e15)),
@@ -3449,8 +3433,16 @@ export class TelegramService {
         publicVoters: originalPoll.publicVoters,
         multipleChoice: originalPoll.multipleChoice,
         quiz: originalPoll.quiz,
+        openAnswers: originalPoll.openAnswers,
+        revotingDisabled: originalPoll.revotingDisabled,
+        shuffleAnswers: originalPoll.shuffleAnswers,
+        hideResultsUntilClose: originalPoll.hideResultsUntilClose,
+        creator: originalPoll.creator,
+        subscribersOnly: originalPoll.subscribersOnly,
         closePeriod: originalPoll.closePeriod,
         closeDate: originalPoll.closeDate,
+        countriesIso2: originalPoll.countriesIso2,
+        hash: originalPoll.hash,
       });
 
       // Step 3: edit message to close poll
@@ -3575,10 +3567,17 @@ export class TelegramService {
     const client = this.client;
     return this.rateLimiter.execute(async () => {
       const randomId = generateRandomBigInt();
-      const params: Record<string, unknown> = { peer, msgId: messageId, count, randomId };
-      if (opts?.private !== undefined) params.private = opts.private;
-      // biome-ignore lint/suspicious/noExplicitAny: dynamic params for optional `private` field
-      await client.invoke(new Api.messages.SendPaidReaction(params as any));
+      await client.invoke(
+        new Api.messages.SendPaidReaction({
+          peer,
+          msgId: messageId,
+          count,
+          randomId,
+          ...(opts?.private !== undefined && {
+            private: opts.private ? new Api.PaidReactionPrivacyAnonymous() : new Api.PaidReactionPrivacyDefault(),
+          }),
+        }),
+      );
       return { count };
     }, `sendPaidReaction ${chatId}/${messageId}`);
   }
@@ -3588,7 +3587,13 @@ export class TelegramService {
     const peer = await this.resolvePeer(chatId);
     const client = this.client;
     await this.rateLimiter.execute(async () => {
-      await client.invoke(new Api.messages.TogglePaidReactionPrivacy({ peer, msgId: messageId, private: privateFlag }));
+      await client.invoke(
+        new Api.messages.TogglePaidReactionPrivacy({
+          peer,
+          msgId: messageId,
+          private: privateFlag ? new Api.PaidReactionPrivacyAnonymous() : new Api.PaidReactionPrivacyDefault(),
+        }),
+      );
     }, `togglePaidReactionPrivacy ${chatId}/${messageId}`);
   }
 
@@ -3605,7 +3610,7 @@ export class TelegramService {
       }
       for (const u of list) {
         if (u instanceof Api.UpdatePaidReactionPrivacy) {
-          return { private: Boolean(u.private) };
+          return { private: u.private instanceof Api.PaidReactionPrivacyAnonymous };
         }
       }
       return { private: false };
@@ -3630,8 +3635,8 @@ export class TelegramService {
     const entity = await this.resolveChat(chatId);
     if (!(entity instanceof Api.Channel)) throw new Error("Forum topics are only available in supergroups");
     const result = await this.client.invoke(
-      new Api.channels.GetForumTopics({
-        channel: entity,
+      new Api.messages.GetForumTopics({
+        peer: entity,
         limit,
         offsetTopic: 0,
         offsetDate: 0,
@@ -3735,7 +3740,8 @@ export class TelegramService {
 
     if (inviteMatch) {
       const result = await this.client.invoke(new Api.messages.ImportChatInvite({ hash: inviteMatch[1] }));
-      const chat = (result as Api.Updates).chats?.[0];
+      const updates = result instanceof Api.messages.ChatInviteJoinResultOk ? result.updates : undefined;
+      const chat = (updates as Api.Updates | undefined)?.chats?.[0];
       if (!chat) throw new Error("Failed to join via invite link");
       return {
         id: chat.id.toString(),
@@ -4155,7 +4161,7 @@ export class TelegramService {
     const peer = await this.client.getInputEntity(resolved);
     await this.client.invoke(
       new Api.account.UpdateNotifySettings({
-        peer: new Api.InputNotifyPeer({ peer }),
+        peer,
         settings: new Api.InputPeerNotifySettings({ muteUntil }),
       }),
     );
@@ -4183,7 +4189,7 @@ export class TelegramService {
       if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
       await this.client?.invoke(
         new Api.messages.ToggleDialogPin({
-          peer: new Api.InputDialogPeer({ peer }),
+          peer,
           pinned: pin,
         }),
       );
@@ -4198,7 +4204,7 @@ export class TelegramService {
       if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
       await this.client?.invoke(
         new Api.messages.MarkDialogUnread({
-          peer: new Api.InputDialogPeer({ peer }),
+          peer,
           unread,
         }),
       );
@@ -4528,17 +4534,18 @@ export class TelegramService {
         if (!button) {
           throw new Error(`Column ${column} out of bounds in row ${row} (row has ${rowEntry.buttons.length} buttons)`);
         }
-        if (!(button instanceof Api.KeyboardButtonCallback)) {
+        const { type } = button;
+        if (!(type instanceof Api.InlineButtonTypeCallback)) {
           throw new Error(
-            `Button at (${row},${column}) is ${button.className}, not callable — use the appropriate tool for URL/switch-inline/game buttons`,
+            `Button at (${row},${column}) is ${keyboardButtonType(button)}, not callable — use the appropriate tool for URL/switch-inline/game buttons`,
           );
         }
-        if (button.requiresPassword) {
+        if (type.requiresPassword) {
           throw new Error(
             `Button at (${row},${column}) requires 2FA password confirmation — not supported by telegram-press-button`,
           );
         }
-        data = Buffer.from(button.data as Uint8Array);
+        data = Buffer.from(type.data as Uint8Array);
       } else if (options.data !== undefined) {
         data = Buffer.from(options.data, "base64");
       } else {
@@ -4763,8 +4770,8 @@ export class TelegramService {
       }
       const randomId = bigInt(Math.floor(Math.random() * 1e15));
       const result = await this.client?.invoke(
-        new Api.channels.CreateForumTopic({
-          channel: entity,
+        new Api.messages.CreateForumTopic({
+          peer: entity,
           title,
           iconColor,
           iconEmojiId: iconEmojiId ? bigInt(iconEmojiId) : undefined,
@@ -4811,8 +4818,8 @@ export class TelegramService {
         throw new Error("Forum topics are only available in forum supergroups");
       }
       await this.client?.invoke(
-        new Api.channels.EditForumTopic({
-          channel: entity,
+        new Api.messages.EditForumTopic({
+          peer: entity,
           topicId,
           title: options.title,
           iconEmojiId: options.iconEmojiId ? bigInt(options.iconEmojiId) : undefined,
@@ -4831,8 +4838,8 @@ export class TelegramService {
         throw new Error("Forum topics are only available in forum supergroups");
       }
       await this.client?.invoke(
-        new Api.channels.DeleteTopicHistory({
-          channel: entity,
+        new Api.messages.DeleteTopicHistory({
+          peer: entity,
           topMsgId: topicId,
         }),
       );
@@ -5984,8 +5991,13 @@ export class TelegramService {
       await client.invoke(
         new Api.account.UpdateColor({
           forProfile: opts.forProfile || undefined,
-          color: opts.color,
-          backgroundEmojiId: opts.backgroundEmojiId ? bigInt(opts.backgroundEmojiId) : undefined,
+          color:
+            opts.color !== undefined || opts.backgroundEmojiId
+              ? new Api.PeerColor({
+                  color: opts.color,
+                  backgroundEmojiId: opts.backgroundEmojiId ? bigInt(opts.backgroundEmojiId) : undefined,
+                })
+              : undefined,
         }),
       );
     }, "setProfileColor");
@@ -6166,10 +6178,7 @@ export class TelegramService {
     parseMode?: "md" | "html",
   ): Promise<{ text: string; entities?: Api.TypeMessageEntity[] }> {
     if (!this.client || !parseMode) return { text };
-    // biome-ignore lint/suspicious/noExplicitAny: internal GramJS API
-    const parser = (this.client as any)._parseMessageText?.bind(this.client);
-    if (!parser) return { text };
-    const [parsedText, entities] = await parser(text, parseMode === "md" ? "markdown" : "html");
+    const [parsedText, entities] = await _parseMessageText(this.client, text, parseMode === "md" ? "markdown" : "html");
     return { text: parsedText, entities: entities?.length ? entities : undefined };
   }
 
@@ -6570,7 +6579,8 @@ export class TelegramService {
         excludeUnsaved: opts.excludeUnsaved,
         excludeSaved: opts.excludeSaved,
         excludeUnlimited: opts.excludeUnlimited,
-        excludeLimited: opts.excludeLimited,
+        excludeUpgradable: opts.excludeLimited,
+        excludeUnupgradable: opts.excludeLimited,
         excludeUnique: opts.excludeUnique,
         sortByValue: opts.sortByValue,
       }),
@@ -6785,11 +6795,7 @@ export class TelegramService {
       let caption = opts.caption;
       let entities: Api.TypeMessageEntity[] | undefined;
       if (opts.caption && opts.parseMode) {
-        // biome-ignore lint/suspicious/noExplicitAny: GramJS internal helper, no public typing
-        const parser = (client as unknown as any)._parseMessageText;
-        if (typeof parser === "function") {
-          [caption, entities] = await parser.call(client, opts.caption, opts.parseMode === "html" ? "html" : "md");
-        }
+        [caption, entities] = await _parseMessageText(client, opts.caption, opts.parseMode === "html" ? "html" : "md");
       }
       const result = await client.invoke(
         new Api.stories.SendStory({
@@ -6851,11 +6857,11 @@ export class TelegramService {
       if (opts.caption !== undefined) {
         changed.push("caption");
         if (opts.caption && opts.parseMode) {
-          // biome-ignore lint/suspicious/noExplicitAny: GramJS internal helper, no public typing
-          const parser = (client as unknown as any)._parseMessageText;
-          if (typeof parser === "function") {
-            [caption, entities] = await parser.call(client, opts.caption, opts.parseMode === "html" ? "html" : "md");
-          }
+          [caption, entities] = await _parseMessageText(
+            client,
+            opts.caption,
+            opts.parseMode === "html" ? "html" : "md",
+          );
         }
       }
       let privacyRules: Api.TypeInputPrivacyRule[] | undefined;

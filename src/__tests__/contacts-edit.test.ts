@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram";
+import { Api } from "teleproto";
 
 // Users known to the fake client, by the reference the tool would pass
 const USERS: Record<string, Api.User | Api.Channel> = {
@@ -38,7 +38,7 @@ async function makeSvc() {
       if (!e) throw new Error("Could not find the input entity");
       return e;
     },
-  } as unknown as import("telegram").TelegramClient;
+  } as unknown as import("teleproto").TelegramClient;
   svc.connected = true;
   (svc as unknown as { resolvePeer: (id: string) => Promise<string> }).resolvePeer = async (id) => id;
   return { svc, invoked };

@@ -77,6 +77,7 @@ import {
   extractPollMediaFromUpdates,
   extractStoryIdFromUpdates,
   generateRandomBigInt,
+  keyboardButtonType,
   mergeBannedRights,
   reactionToEmoji,
   summarizeAllStories,
@@ -4549,17 +4550,18 @@ export class TelegramService {
         if (!button) {
           throw new Error(`Column ${column} out of bounds in row ${row} (row has ${rowEntry.buttons.length} buttons)`);
         }
-        if (!(button instanceof Api.KeyboardButtonCallback)) {
+        const { type } = button;
+        if (!(type instanceof Api.InlineButtonTypeCallback)) {
           throw new Error(
-            `Button at (${row},${column}) is ${button.className}, not callable — use the appropriate tool for URL/switch-inline/game buttons`,
+            `Button at (${row},${column}) is ${keyboardButtonType(button)}, not callable — use the appropriate tool for URL/switch-inline/game buttons`,
           );
         }
-        if (button.requiresPassword) {
+        if (type.requiresPassword) {
           throw new Error(
             `Button at (${row},${column}) requires 2FA password confirmation — not supported by telegram-press-button`,
           );
         }
-        data = Buffer.from(button.data as Uint8Array);
+        data = Buffer.from(type.data as Uint8Array);
       } else if (options.data !== undefined) {
         data = Buffer.from(options.data, "base64");
       } else {

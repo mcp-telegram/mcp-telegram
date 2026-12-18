@@ -6005,8 +6005,13 @@ export class TelegramService {
       await client.invoke(
         new Api.account.UpdateColor({
           forProfile: opts.forProfile || undefined,
-          color: opts.color,
-          backgroundEmojiId: opts.backgroundEmojiId ? bigInt(opts.backgroundEmojiId) : undefined,
+          color:
+            opts.color !== undefined || opts.backgroundEmojiId
+              ? new Api.PeerColor({
+                  color: opts.color,
+                  backgroundEmojiId: opts.backgroundEmojiId ? bigInt(opts.backgroundEmojiId) : undefined,
+                })
+              : undefined,
         }),
       );
     }, "setProfileColor");

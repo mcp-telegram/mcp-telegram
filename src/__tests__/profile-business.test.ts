@@ -297,8 +297,9 @@ describe("TelegramService.setProfileColor", () => {
 
     await svc.setProfileColor({ forProfile: true, color: 3, backgroundEmojiId: "5213928135363049200" });
     const req = invoked[0] as Api.account.UpdateColor;
-    assert.strictEqual(req.color, 3);
-    assert.strictEqual(req.backgroundEmojiId?.toString(), "5213928135363049200");
+    const color = req.color as Api.PeerColor;
+    assert.strictEqual(color.color, 3);
+    assert.strictEqual(color.backgroundEmojiId?.toString(), "5213928135363049200");
   });
 });
 

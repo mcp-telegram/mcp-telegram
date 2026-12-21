@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **client:** move from GramJS to teleproto (TL layer 237) ([#155](https://github.com/mcp-telegram/mcp-telegram/issues/155)) ([89775e4](https://github.com/mcp-telegram/mcp-telegram/commit/89775e4506cfde59ae7b28c863ce7aa59ec5f241))
 
 
+### Notes
+
+* The MTProto client is now [teleproto](https://github.com/sanyok12345/teleproto) 1.237.0 (TL layer 237) instead of GramJS, which is archived. Existing session files keep working.
+* `TELEGRAM_USE_WSS=true` now connects over WebSocket (`wss://`, port 443). Plain TCP already uses port 443 by default.
+* Helpers exported from `./service` that take TL objects now expect teleproto objects; `summarizeSavedMusic` also accepts the previous `{ count, documents }` shape.
+* RPC error messages keep the GramJS format (`400: CODE (caused by …)`), with teleproto's description appended.
+
 ### Documentation
 
 * require Node.js 22 or later, as CI tests ([#161](https://github.com/mcp-telegram/mcp-telegram/issues/161)) ([0bf47f4](https://github.com/mcp-telegram/mcp-telegram/commit/0bf47f4e641fa2a425483e63449ef10226a336d7))

@@ -10,7 +10,7 @@
 
 ## 账户会被封吗？
 
-MCP Telegram 使用 Telegram 官方 API（MTProto），通过 GramJS 实现。只要不滥用（群发垃圾、自动刷屏、爬取数据），账户就不会有问题。请负责任地使用。
+MCP Telegram 使用 Telegram 官方 API（MTProto），通过 teleproto（GramJS 的维护分支）实现。只要不滥用（群发垃圾、自动刷屏、爬取数据），账户就不会有问题。请负责任地使用。
 
 ## 需要保持终端打开吗？
 

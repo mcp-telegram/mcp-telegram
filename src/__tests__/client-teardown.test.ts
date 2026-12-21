@@ -3,9 +3,9 @@ import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
-import { TelegramClient } from "telegram";
-import { AuthKey } from "telegram/crypto/AuthKey.js";
-import { StringSession } from "telegram/sessions/index.js";
+import { TelegramClient } from "teleproto";
+import { AuthKey } from "teleproto/crypto/AuthKey.js";
+import { StringSession } from "teleproto/sessions/index.js";
 import { TelegramService } from "../telegram-client.js";
 
 /**

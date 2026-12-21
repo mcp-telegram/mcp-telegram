@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { TelegramService } from "../telegram-client.js";
 
 interface Internals {
@@ -43,9 +43,9 @@ function makeMessage(id: number, markup?: Api.TypeReplyMarkup): Api.Message {
   });
 }
 
-function inlineMarkup(buttons: Api.TypeKeyboardButton[][]): Api.ReplyInlineMarkup {
+function inlineMarkup(buttons: Api.TypeKeyboardInlineButton[][]): Api.ReplyInlineMarkup {
   return new Api.ReplyInlineMarkup({
-    rows: buttons.map((row) => new Api.KeyboardButtonRow({ buttons: row })),
+    rows: buttons.map((row) => new Api.KeyboardInlineButtonRow({ buttons: row })),
   });
 }
 
@@ -62,7 +62,14 @@ describe("TelegramService.getMessageButtons", () => {
     const data = Buffer.from("vote_yes");
     const msg = makeMessage(
       42,
-      inlineMarkup([[new Api.KeyboardButtonCallback({ text: "Yes", data, requiresPassword: false })]]),
+      inlineMarkup([
+        [
+          new Api.KeyboardInlineButton({
+            text: "Yes",
+            type: new Api.InlineButtonTypeCallback({ data, requiresPassword: false }),
+          }),
+        ],
+      ]),
     );
     const service = makeService(makeChannel(100), [msg]);
 
@@ -83,7 +90,12 @@ describe("TelegramService.getMessageButtons", () => {
     const msg = makeMessage(
       1,
       inlineMarkup([
-        [new Api.KeyboardButtonCallback({ text: "Admin", data: Buffer.from("x"), requiresPassword: true })],
+        [
+          new Api.KeyboardInlineButton({
+            text: "Admin",
+            type: new Api.InlineButtonTypeCallback({ data: Buffer.from("x"), requiresPassword: true }),
+          }),
+        ],
       ]),
     );
     const service = makeService(makeChannel(100), [msg]);
@@ -96,10 +108,13 @@ describe("TelegramService.getMessageButtons", () => {
       2,
       inlineMarkup([
         [
-          new Api.KeyboardButtonUrl({ text: "Open", url: "https://x.test" }),
-          new Api.KeyboardButtonSwitchInline({ text: "Inline", query: "q", samePeer: true }),
+          new Api.KeyboardInlineButton({ text: "Open", type: new Api.InlineButtonTypeUrl({ url: "https://x.test" }) }),
+          new Api.KeyboardInlineButton({
+            text: "Inline",
+            type: new Api.InlineButtonTypeSwitchInline({ query: "q", samePeer: true }),
+          }),
         ],
-        [new Api.KeyboardButtonCopy({ text: "Copy", copyText: "abc" })],
+        [new Api.KeyboardInlineButton({ text: "Copy", type: new Api.InlineButtonTypeCopy({ copyText: "abc" }) })],
       ]),
     );
     const service = makeService(makeChannel(100), [msg]);
@@ -126,7 +141,11 @@ describe("TelegramService.getMessageButtons", () => {
 
   it("preserves markupType for non-inline reply keyboards with buttons", async () => {
     const markup = new Api.ReplyKeyboardMarkup({
-      rows: [new Api.KeyboardButtonRow({ buttons: [new Api.KeyboardButton({ text: "x" })] })],
+      rows: [
+        new Api.KeyboardButtonRow({
+          buttons: [new Api.KeyboardButton({ text: "x", type: new Api.ButtonTypeDefault() })],
+        }),
+      ],
     });
     const msg = makeMessage(3, markup);
     const service = makeService(makeChannel(100), [msg]);

@@ -10,13 +10,13 @@ import { TelegramService } from "../telegram-client.js";
  * connection".
  *
  * `TelegramService.connected` is a sticky boolean: set in connect(), cleared only by
- * disconnect()/clearSession()/logOut(). When GramJS exhausts its `connectionRetries` budget
+ * disconnect()/clearSession()/logOut(). When the client exhausts its `reconnectRetries` budget
  * and the sender dies, the flag stays true, so ensureConnected() reports a healthy client and
  * every tool call is issued on a dead one and never settles.
  *
- * The fix consults GramJS's own `get connected()` (`_sender && _sender.isConnected()`) instead
- * of trusting the cached flag. These tests pin that behaviour; each was verified RED against
- * the pre-fix implementation.
+ * The fix consults the main sender's `lifecycle` (teleproto: connecting | connected |
+ * reconnecting | dead) instead of trusting the cached flag. Only "dead" is final: an ordinary
+ * reconnect must not tear the client down and reject the requests queued for it.
  */
 
 const TMP_DIR = join(tmpdir(), `mcp-telegram-stale-conn-test-${process.pid}`);
@@ -24,19 +24,17 @@ const TMP_DIR = join(tmpdir(), `mcp-telegram-stale-conn-test-${process.pid}`);
 // network. That still exercises everything before it — crucially dropDeadClient().
 const SESSION_PATH = join(TMP_DIR, "session");
 
-/**
- * Stand-in for GramJS's TelegramClient. `connected` mirrors the real getter, which returns
- * `_sender && _sender.isConnected()` — hence `undefined` when there is no sender at all.
- */
+/** Stand-in for teleproto's TelegramClient: only the main sender's lifecycle is consulted. */
+type Lifecycle = "connecting" | "connected" | "reconnecting" | "dead" | undefined;
 type FakeClient = {
-  connected: boolean | undefined;
+  _sender?: { lifecycle?: Lifecycle };
   destroyed: boolean;
   destroy: () => Promise<void>;
 };
 
-function makeFakeClient(connected: boolean | undefined): FakeClient {
+function makeFakeClient(lifecycle: Lifecycle): FakeClient {
   const client: FakeClient = {
-    connected,
+    _sender: lifecycle === undefined ? undefined : { lifecycle },
     destroyed: false,
     destroy: async () => {
       client.destroyed = true;
@@ -56,7 +54,7 @@ function makeService(): TelegramService {
 }
 
 /** Reproduce the wedged state: our flag says connected, the transport underneath is `state`. */
-function primeWith(service: TelegramService, state: boolean | undefined): FakeClient {
+function primeWith(service: TelegramService, state: Lifecycle): FakeClient {
   const client = makeFakeClient(state);
   const internals = service as unknown as ServiceInternals;
   internals.client = client;
@@ -71,20 +69,37 @@ beforeEach(() => {
   if (existsSync(SESSION_PATH)) rmSync(SESSION_PATH);
 });
 
+describe("teleproto exposes the sender lifecycle these tests stand in for", () => {
+  it("a real client's main sender reports lifecycle", async () => {
+    const { TelegramClient } = await import("teleproto");
+    const { StringSession } = await import("teleproto/sessions/index.js");
+    const client = new TelegramClient(new StringSession(""), 1, "hash", { connectionRetries: 0 });
+    try {
+      const sender = (client as unknown as { _sender?: unknown })._sender;
+      // No sender before connect(); the Session class behind it must still expose lifecycle.
+      assert.strictEqual(sender, undefined);
+      const { Session } = await import("teleproto/network/session/Session.js");
+      assert.ok(Object.getOwnPropertyDescriptor(Session.prototype, "lifecycle")?.get, "Session.lifecycle getter");
+    } finally {
+      await client.destroy();
+    }
+  });
+});
+
 describe("isConnected() reflects the live transport, not the cached flag", () => {
   it("live sender → true", () => {
     const service = makeService();
-    primeWith(service, true);
+    primeWith(service, "connected");
     assert.strictEqual(service.isConnected(), true);
   });
 
-  it("dead sender (connected === false) → false even though the flag says connected", () => {
+  it('dead sender (lifecycle "dead") → false even though the flag says connected', () => {
     const service = makeService();
-    primeWith(service, false);
+    primeWith(service, "dead");
     assert.strictEqual(service.isConnected(), false, "sticky flag must not mask a dead sender");
   });
 
-  it("unknown state (connected === undefined) → treated as alive, NOT dead", () => {
+  it("unknown state (no lifecycle) → treated as alive, NOT dead", () => {
     // Deliberate: `undefined` is what a GramJS version without the getter would report, and
     // also what a client with no sender yet reports. Treating it as dead would rebuild the
     // client on every call after such an upgrade. Unknown must degrade to the old behaviour,
@@ -103,7 +118,7 @@ describe("isConnected() reflects the live transport, not the cached flag", () =>
 describe("ensureConnected() re-validates instead of trusting the flag", () => {
   it("live sender → short-circuits to true without rebuilding", async () => {
     const service = makeService();
-    const client = primeWith(service, true);
+    const client = primeWith(service, "connected");
 
     assert.strictEqual(await service.ensureConnected(), true);
     assert.strictEqual(client.destroyed, false, "a healthy client must not be torn down");
@@ -112,7 +127,7 @@ describe("ensureConnected() re-validates instead of trusting the flag", () => {
 
   it("dead sender → drops the stale client and attempts a rebuild", async () => {
     const service = makeService();
-    const client = primeWith(service, false);
+    const client = primeWith(service, "dead");
 
     // No session file exists, so the rebuild bails at loadSession() and returns false —
     // but only AFTER the stale client has been dropped. Pre-fix this returned true here.
@@ -120,6 +135,17 @@ describe("ensureConnected() re-validates instead of trusting the flag", () => {
     assert.strictEqual(client.destroyed, true, "dead client must be destroyed, not leaked");
     assert.strictEqual((service as unknown as ServiceInternals).client, null);
     assert.strictEqual((service as unknown as ServiceInternals).connected, false);
+  });
+
+  it("reconnecting or connecting sender → keeps the client and its queued requests", async () => {
+    // teleproto's public `connected` is false during an ordinary reconnect; dropping the client
+    // then rejected every request queued for the reconnect.
+    for (const state of ["reconnecting", "connecting"] as const) {
+      const service = makeService();
+      const client = primeWith(service, state);
+      assert.strictEqual(await service.ensureConnected(), true, state);
+      assert.strictEqual(client.destroyed, false, state);
+    }
   });
 
   it("unknown state (undefined) → short-circuits, never rebuilds", async () => {
@@ -134,7 +160,7 @@ describe("ensureConnected() re-validates instead of trusting the flag", () => {
 
   it("a destroy() that throws must not block the rebuild", async () => {
     const service = makeService();
-    const client = primeWith(service, false);
+    const client = primeWith(service, "dead");
     client.destroy = async () => {
       throw new Error("sender already gone");
     };
@@ -147,7 +173,7 @@ describe("ensureConnected() re-validates instead of trusting the flag", () => {
 describe("connect() does not short-circuit on a stale flag", () => {
   it("dead sender → tears down and re-runs the connect path", async () => {
     const service = makeService();
-    const client = primeWith(service, false);
+    const client = primeWith(service, "dead");
 
     assert.strictEqual(await service.connect(), false);
     assert.strictEqual(client.destroyed, true);
@@ -156,7 +182,7 @@ describe("connect() does not short-circuit on a stale flag", () => {
 
   it("live sender → still short-circuits (no reconnect storm on every call)", async () => {
     const service = makeService();
-    const client = primeWith(service, true);
+    const client = primeWith(service, "connected");
 
     assert.strictEqual(await service.connect(), true);
     assert.strictEqual(client.destroyed, false);
@@ -168,7 +194,7 @@ describe("markUnhealthy()", () => {
     const service = makeService();
     // Transport still *looks* alive — this is the case the liveness probe cannot catch,
     // e.g. a call that hung past its budget while the sender reports connected.
-    const client = primeWith(service, true);
+    const client = primeWith(service, "connected");
 
     service.markUnhealthy("tool call timed out: telegram-read-messages");
     assert.strictEqual(service.isConnected(), false);
@@ -179,7 +205,7 @@ describe("markUnhealthy()", () => {
 
   it("records a diagnosable reason in lastError", () => {
     const service = makeService();
-    primeWith(service, true);
+    primeWith(service, "connected");
     service.markUnhealthy("tool call timed out: telegram-send-message");
     assert.match(service.lastError, /tool call timed out: telegram-send-message/);
   });

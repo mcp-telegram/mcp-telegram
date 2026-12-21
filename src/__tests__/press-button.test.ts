@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { TelegramService } from "../telegram-client.js";
 
 interface Internals {
@@ -52,17 +52,17 @@ function makeMessage(id: number, markup?: Api.TypeReplyMarkup): Api.Message {
   });
 }
 
-function callbackButton(text: string, data: Buffer, requiresPassword = false): Api.KeyboardButtonCallback {
-  return new Api.KeyboardButtonCallback({ text, data, requiresPassword });
+function callbackButton(text: string, data: Buffer, requiresPassword = false): Api.KeyboardInlineButton {
+  return new Api.KeyboardInlineButton({ text, type: new Api.InlineButtonTypeCallback({ data, requiresPassword }) });
 }
 
-function urlButton(text: string, url: string): Api.KeyboardButtonUrl {
-  return new Api.KeyboardButtonUrl({ text, url });
+function urlButton(text: string, url: string): Api.KeyboardInlineButton {
+  return new Api.KeyboardInlineButton({ text, type: new Api.InlineButtonTypeUrl({ url }) });
 }
 
-function inlineMarkup(buttons: Api.TypeKeyboardButton[][]): Api.ReplyInlineMarkup {
+function inlineMarkup(buttons: Api.TypeKeyboardInlineButton[][]): Api.ReplyInlineMarkup {
   return new Api.ReplyInlineMarkup({
-    rows: buttons.map((row) => new Api.KeyboardButtonRow({ buttons: row })),
+    rows: buttons.map((row) => new Api.KeyboardInlineButtonRow({ buttons: row })),
   });
 }
 
@@ -133,7 +133,11 @@ describe("TelegramService.pressButton", () => {
   it("rejects when reply markup is ReplyKeyboardMarkup (not inline)", async () => {
     const invocations: unknown[] = [];
     const markup = new Api.ReplyKeyboardMarkup({
-      rows: [new Api.KeyboardButtonRow({ buttons: [new Api.KeyboardButton({ text: "x" })] })],
+      rows: [
+        new Api.KeyboardButtonRow({
+          buttons: [new Api.KeyboardButton({ text: "x", type: new Api.ButtonTypeDefault() })],
+        }),
+      ],
     });
     const msg = makeMessage(1, markup);
     const service = makeService(makeChannel(100), invocations, [msg], () => callbackAnswer());

@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { TelegramService } from "../telegram-client.js";
 
 interface Internals {
@@ -85,7 +85,7 @@ function makeService(opts: {
       return true;
     },
     invoke: async (req: unknown) => {
-      if (req instanceof Api.channels.GetForumTopics) {
+      if (req instanceof Api.messages.GetForumTopics) {
         calls.push({
           kind: "getTopics",
           detail: { offsetTopic: req.offsetTopic, offsetId: req.offsetId, offsetDate: req.offsetDate },

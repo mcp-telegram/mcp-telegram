@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { mergeBannedRights, TelegramService } from "../telegram-client.js";
 
 describe("mergeBannedRights", () => {
@@ -27,13 +27,15 @@ describe("mergeBannedRights", () => {
     assert.strictEqual(merged.pinMessages, false);
   });
 
-  it("covers all nineteen flags (10 exposed + 9 extra preserved)", () => {
+  it("covers all twenty-two flags (10 exposed + 12 extra preserved)", () => {
     const merged = mergeBannedRights(undefined, {});
     const keys = Object.keys(merged).sort();
     assert.deepStrictEqual(keys, [
       "changeInfo",
+      "editRank",
       "embedLinks",
       "inviteUsers",
+      "manageLinkedPeers",
       "manageTopics",
       "pinMessages",
       "sendAudios",
@@ -46,11 +48,32 @@ describe("mergeBannedRights", () => {
       "sendPhotos",
       "sendPlain",
       "sendPolls",
+      "sendReactions",
       "sendRoundvideos",
       "sendStickers",
       "sendVideos",
       "sendVoices",
     ]);
+  });
+});
+
+describe("restrictions added in schema layer 237", () => {
+  it("survive a change to another permission, down to the serialized bit mask", () => {
+    const current = new Api.ChatBannedRights({
+      untilDate: 0,
+      sendReactions: true,
+      editRank: true,
+      manageLinkedPeers: true,
+    } as ConstructorParameters<typeof Api.ChatBannedRights>[0]);
+    const merged = mergeBannedRights(current as unknown as Record<string, unknown>, { pinMessages: false });
+    const rights = new Api.ChatBannedRights({ untilDate: 0, ...merged });
+    const flags = rights.getBytes().readUInt32LE(4);
+    assert.strictEqual(flags, 0x1c020000);
+  });
+
+  it("keeps a boolean restriction unknown to these lists", () => {
+    const merged = mergeBannedRights({ someFutureRight: true, untilDate: 0 }, {});
+    assert.strictEqual(merged.someFutureRight, true);
   });
 });
 
@@ -118,5 +141,87 @@ describe("TelegramService.setChatPermissions", () => {
     assert.strictEqual(rights.pinMessages, true, "pinMessages stays banned (preserved)");
     assert.strictEqual(rights.inviteUsers, true, "inviteUsers stays banned (preserved)");
     assert.strictEqual(rights.sendMedia, false, "omitted flag with no prior value stays unbanned");
+  });
+});
+
+describe("setChatPermissions without the chat in the answer", () => {
+  it("refuses to write rights it could not read", async () => {
+    const channel = new Api.Channel({
+      id: bigInt(9),
+      title: "g",
+      photo: new Api.ChatPhotoEmpty(),
+      date: 0,
+      accessHash: bigInt(1),
+      megagroup: true,
+    } as never);
+    const invocations: unknown[] = [];
+    const service = new TelegramService(1, "hash");
+    const internals = service as unknown as {
+      client: unknown;
+      connected: boolean;
+      resolveChat: (id: string) => Promise<unknown>;
+    };
+    internals.client = {
+      invoke: async (req: unknown) => {
+        invocations.push(req);
+        if (req instanceof Api.channels.GetFullChannel) return { chats: [] };
+        return undefined;
+      },
+      getInputEntity: async () => new Api.InputPeerChannel({ channelId: bigInt(9), accessHash: bigInt(1) }),
+    };
+    internals.connected = true;
+    internals.resolveChat = async () => channel;
+    await assert.rejects(service.setChatPermissions("9", { pinMessages: false }), /current permissions/);
+    assert.ok(!invocations.some((r) => r instanceof Api.messages.EditChatDefaultBannedRights));
+  });
+});
+
+describe("setChatPermissions for other chat kinds", () => {
+  it("does not write a rebuilt mask for a user or another entity kind", async () => {
+    const invocations: unknown[] = [];
+    const service = new TelegramService(1, "hash");
+    const internals = service as unknown as {
+      client: unknown;
+      connected: boolean;
+      resolveChat: (id: string) => Promise<unknown>;
+    };
+    internals.client = {
+      invoke: async (req: unknown) => {
+        invocations.push(req);
+        return undefined;
+      },
+      getInputEntity: async () => new Api.InputPeerSelf(),
+    };
+    internals.connected = true;
+    internals.resolveChat = async () => new Api.User({ id: bigInt(5) } as never);
+    await assert.rejects(service.setChatPermissions("5", { pinMessages: false }), /groups and supergroups/);
+    assert.strictEqual(invocations.length, 0);
+  });
+});
+
+describe("group actions on other entity kinds", () => {
+  it("invite, kick and edit-group fail instead of reporting success", async () => {
+    const invocations: unknown[] = [];
+    const service = new TelegramService(1, "hash");
+    const internals = service as unknown as {
+      client: unknown;
+      connected: boolean;
+      resolveChat: (id: string) => Promise<unknown>;
+    };
+    internals.client = {
+      invoke: async (req: unknown) => {
+        invocations.push(req);
+        return undefined;
+      },
+      getEntity: async () => new Api.User({ id: bigInt(789), accessHash: bigInt(1) } as never),
+      getInputEntity: async () => new Api.InputPeerSelf(),
+    };
+    internals.connected = true;
+    // A resolved entity that is neither Chat nor Channel (a user here; a Community likewise).
+    internals.resolveChat = async () => new Api.User({ id: bigInt(5) } as never);
+    await assert.rejects(service.inviteToGroup("5", ["789"]), /only available for groups/);
+    await assert.rejects(service.kickUser("5", "789"), /only available for groups/);
+    await assert.rejects(service.editGroup("5", { title: "New" }), /only available for groups/);
+    assert.strictEqual(invocations.length, 0);
   });
 });

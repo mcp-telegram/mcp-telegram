@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { TelegramService } from "../telegram-client.js";
+import { BOT_RESPONSE_TIMEOUT_TEXT, type TelegramService } from "../telegram-client.js";
 import {
   checkMessageLength,
   DESTRUCTIVE,
@@ -26,7 +26,11 @@ function renderCallbackAnswer(a: {
   message?: string;
   url?: string;
   cacheTime?: number;
+  timedOut?: boolean;
 }): string {
+  if (a.timedOut) {
+    return BOT_RESPONSE_TIMEOUT_TEXT;
+  }
   const lines: string[] = [];
   if (a.message) lines.push(a.alert ? `alert: ${a.message}` : `message: ${a.message}`);
   if (a.url) lines.push(`url: ${a.url}`);

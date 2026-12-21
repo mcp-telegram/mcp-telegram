@@ -28,6 +28,7 @@ describe("joinChat via invite link", () => {
     const updates = new Api.Updates({ updates: [], users: [], chats: [channel], date: 0, seq: 0 });
     const service = makeService(new Api.messages.ChatInviteJoinResultOk({ updates }));
     assert.deepStrictEqual(await service.joinChat("https://t.me/+AbCdEf123"), {
+      status: "joined",
       id: "777",
       title: "Joined",
       type: "channel",
@@ -69,6 +70,11 @@ describe("joinChat by username", () => {
   it("reports the joined channel on an ordinary result", async () => {
     const updates = new Api.Updates({ updates: [], users: [], chats: [channel], date: 0, seq: 0 });
     const service = makeByName(new Api.messages.ChatInviteJoinResultOk({ updates }));
-    assert.deepStrictEqual(await service.joinChat("@channel"), { id: "777", title: "Test", type: "channel" });
+    assert.deepStrictEqual(await service.joinChat("@channel"), {
+      status: "joined",
+      id: "777",
+      title: "Test",
+      type: "channel",
+    });
   });
 });

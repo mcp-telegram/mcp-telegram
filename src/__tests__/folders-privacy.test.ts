@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
 import { Api } from "teleproto";
+import { BinaryReader } from "teleproto/extensions/BinaryReader.js";
 import { getPeerId } from "teleproto/Utils.js";
 import { formatChatFolder } from "../telegram-client.js";
 
@@ -217,6 +218,31 @@ describe("setGlobalPrivacySettings", () => {
     assert.strictEqual(setReq.settings.archiveAndMuteNewNoncontactPeers, true);
     assert.strictEqual(setReq.settings.keepArchivedUnmuted, true);
     assert.strictEqual(setReq.settings.keepArchivedFolders, false);
+  });
+
+  it("sends back the settings it does not expose, down to the serialized flags", async () => {
+    // Read back through TL, as the server's answer arrives: absent optional fields become null.
+    const fromServer = new BinaryReader(
+      new Api.GlobalPrivacySettings({
+        displayGiftsButton: true,
+        noncontactPeersPaidStars: bigInt(50),
+        disallowedGifts: new Api.DisallowedGiftsSettings({ disallowUniqueStargifts: true } as never),
+      } as never).getBytes(),
+    ).tgReadObject() as Api.GlobalPrivacySettings;
+    const { svc, invoked } = await makeSvc((req) =>
+      req instanceof Api.account.GetGlobalPrivacySettings ? fromServer : undefined,
+    );
+    await svc.setGlobalPrivacySettings({ hideReadMarks: true });
+    const sent = (invoked[1].req as Api.account.SetGlobalPrivacySettings).settings as Api.GlobalPrivacySettings;
+    assert.strictEqual(sent.getBytes().readUInt32LE(4), 0xe8);
+    assert.strictEqual(sent.noncontactPeersPaidStars?.toString(), "50");
+    assert.strictEqual((sent.disallowedGifts as Api.DisallowedGiftsSettings).disallowUniqueStargifts, true);
+  });
+
+  it("does not write anything when no setting is given", async () => {
+    const { svc, invoked } = await makeSvc(() => new Api.GlobalPrivacySettings({}));
+    await svc.setGlobalPrivacySettings({});
+    assert.strictEqual(invoked.length, 0);
   });
 
   it("uses GetGlobalPrivacySettings before SetGlobalPrivacySettings", async () => {

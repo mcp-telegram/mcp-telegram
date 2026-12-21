@@ -1,4 +1,5 @@
 import type { TelegramService } from "../telegram-client.js";
+import { withRpcCode } from "../telegram-helpers.js";
 
 /** MCP tool annotation presets */
 export const READ_ONLY = { readOnlyHint: true, openWorldHint: true } as const;
@@ -17,7 +18,8 @@ export function ok(text: string) {
 
 /** Helper: error response with isError flag */
 export function fail(e: unknown) {
-  const msg = e instanceof Error ? e.message : String(e);
+  // Some RPC paths (file transfers) bypass the client's withRpcCodes; keep the code in the text.
+  const msg = e instanceof Error ? withRpcCode(e).message : String(e);
   return { content: [{ type: "text" as const, text: `Error: ${sanitize(msg)}` }], isError: true as const };
 }
 

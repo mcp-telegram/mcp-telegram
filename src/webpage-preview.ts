@@ -70,15 +70,20 @@ function extractPageBlock(block: Api.TypePageBlock, depth: number): string {
   }
 
   if (block instanceof Api.PageBlockOrderedList) {
+    const start = block.start ?? 1;
     return block.items
-      .map((item) => {
+      .map((item, index) => {
         const text =
           item instanceof Api.PageListOrderedItemText
             ? extractRichText(item.text, next)
             : item instanceof Api.PageListOrderedItemBlocks
               ? extractPageBlocks(item.blocks, next)
               : "";
-        return text ? `${item.num} ${text}`.trim() : "";
+        // Since layer 237 `num` is optional (read back as null): fall back to the item's value,
+        // then to its position from the list's start and direction.
+        const ordered = item as { num?: string | null; value?: number | null };
+        const label = ordered.num ?? `${ordered.value ?? (block.reversed ? start - index : start + index)}.`;
+        return text ? `${label} ${text}`.trim() : "";
       })
       .filter(Boolean)
       .join("\n");

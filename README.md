@@ -170,7 +170,7 @@ npx @overpod/mcp-telegram
 
 ### Connecting via WSS
 
-The client connects over TCP on port `443` by default. If only HTTPS/WebSocket traffic gets through, set:
+The client connects over TCP on port `443` by default (a session saved by an older version first tries the port stored in it). If only HTTPS/WebSocket traffic gets through, set:
 
 ```bash
 TELEGRAM_USE_WSS=true npx @overpod/mcp-telegram

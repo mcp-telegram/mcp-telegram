@@ -20,7 +20,7 @@ features:
     details: Download one file and run. No Node.js, no npm, no package managers. Works on Linux, macOS, and Windows.
   - icon: ⚡
     title: MTProto, Not Bot API
-    details: Direct access to Telegram's native protocol via GramJS. Full power of a real account — no bot limitations.
+    details: Direct access to Telegram's native protocol via teleproto. Full power of a real account — no bot limitations.
   - icon: 🔧
     title: Comprehensive Tool Coverage
     details: Send messages, search chats, manage groups, send stickers, handle contacts, control privacy — all through natural language.

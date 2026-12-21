@@ -257,7 +257,12 @@ export function registerReactionTools(server: McpServer, telegram: TelegramServi
       if (err) return fail(new Error(err));
       try {
         const result = await telegram.getPaidReactionPrivacy();
-        return ok(`Default paid reaction privacy: ${result.private ? "anonymous" : "show name"}`);
+        const mode = result.private
+          ? "anonymous"
+          : result.sendAs
+            ? `show name (as peer ${result.sendAs})`
+            : "show name";
+        return ok(`Default paid reaction privacy: ${mode}`);
       } catch (e) {
         return fail(e);
       }

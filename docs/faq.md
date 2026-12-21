@@ -10,7 +10,7 @@ Yes. All communication goes directly from your machine to Telegram's servers via
 
 ## Will my account get banned?
 
-MCP Telegram uses the official Telegram API (MTProto) through GramJS. As long as you don't abuse it (mass spam, automated flooding, scraping), your account should be fine. Use it responsibly and respect the [Telegram Terms of Service](https://core.telegram.org/api/terms).
+MCP Telegram uses the official Telegram API (MTProto) through teleproto (a maintained GramJS fork). As long as you don't abuse it (mass spam, automated flooding, scraping), your account should be fine. Use it responsibly and respect the [Telegram Terms of Service](https://core.telegram.org/api/terms).
 
 ## Do I need to keep a terminal open?
 

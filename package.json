@@ -2,7 +2,7 @@
   "name": "@overpod/mcp-telegram",
   "version": "1.49.1",
   "mcpName": "io.github.mcp-telegram/mcp-telegram",
-  "description": "MCP server for Telegram userbot — messages, media, reactions, polls & more. Built on GramJS/MTProto.",
+  "description": "MCP server for Telegram userbot — messages, media, reactions, polls & more. Built on teleproto/MTProto.",
   "type": "module",
   "main": "dist/index.js",
   "exports": {
@@ -47,7 +47,7 @@
     "mcp-server",
     "model-context-protocol",
     "telegram",
-    "gramjs",
+    "teleproto",
     "mtproto",
     "userbot",
     "claude",
@@ -68,7 +68,7 @@
     "big-integer": "^1.6.52",
     "dotenv": "^18.0.10",
     "qrcode": "^1.5.4",
-    "teleproto": "^1.237.0",
+    "teleproto": "1.237.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

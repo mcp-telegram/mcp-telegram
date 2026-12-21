@@ -74,7 +74,6 @@ import {
   extractDiceResult,
   extractMessageId,
   extractPeerId,
-  extractPollMediaFromUpdates,
   extractStoryIdFromUpdates,
   generateRandomBigInt,
   keyboardButtonType,
@@ -106,7 +105,9 @@ import {
   summarizeStoriesById,
   summarizeStoryViewsList,
   summarizeUpdatesDifference,
+  toParseMode,
   topicReplyOptions,
+  withRpcCode,
 } from "./telegram-helpers.js";
 import { VERSION } from "./version.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
@@ -221,6 +222,7 @@ export {
   summarizeStoryView,
   summarizeStoryViewsList,
   summarizeUpdatesDifference,
+  withRpcCode,
 } from "./telegram-helpers.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -373,10 +375,6 @@ function resolveProxy(): Transport | undefined {
   });
 }
 
-// When true, gramJS uses port 443 instead of the default 80 for the MTProto
-// TCPFull transport. Useful on hosts where outbound port 80 to Telegram DC IP
-// ranges is blocked. gramJS cannot combine useWSS with a proxy, so warn early
-// rather than let it fail deep inside connect() with an opaque error.
 /**
  * How this client introduces itself to Telegram (`InitConnection`): what users see in
  * Settings > Devices next to the API app title. GramJS defaults to the OS name and "1.0",
@@ -404,11 +402,14 @@ export function resolveClientInfo(info: TelegramClientInfo = {}): {
   };
 }
 
+// TELEGRAM_USE_WSS=true switches the transport to WebSocket (wss://, port 443) for hosts
+// where raw MTProto over TCP is filtered; plain TCP already uses port 443 in teleproto.
+// One transport per client, so a proxy wins: warn early instead of silently dropping WSS.
 function resolveUseWSS(proxy: Transport | undefined): boolean {
   const useWSS = process.env.TELEGRAM_USE_WSS === "true";
   if (useWSS && proxy) {
     console.error(
-      "[mcp-telegram] TELEGRAM_USE_WSS=true cannot be combined with TELEGRAM_PROXY_* — gramJS does not support SSL transport over a proxy. Ignoring useWSS; the proxy takes precedence.",
+      "[mcp-telegram] TELEGRAM_USE_WSS=true cannot be combined with TELEGRAM_PROXY_*: a client has one transport. Ignoring TELEGRAM_USE_WSS; the proxy takes precedence.",
     );
     return false;
   }
@@ -562,6 +563,169 @@ function findDialogEntityById(dialogs: { entity?: ChatEntity }[], chatId: string
   })?.entity;
 }
 
+/** Route every RPC of this client (teleproto's own high-level methods call invoke too) through withRpcCode. */
+export function withRpcCodes<T extends { invoke: (...args: never[]) => Promise<unknown> }>(client: T): T {
+  const invoke = client.invoke.bind(client) as (...args: unknown[]) => Promise<unknown>;
+  (client as { invoke: unknown }).invoke = async (...args: unknown[]) => {
+    try {
+      return await invoke(...args);
+    } catch (e) {
+      throw withRpcCode(e);
+    }
+  };
+  return client;
+}
+
+/**
+ * Group-only actions handle Chat and Channel. Anything else that resolves (a user, a layer-237
+ * Community) would otherwise skip every write branch and still report success.
+ */
+function requireGroup(entity: unknown): asserts entity is Api.Chat | Api.Channel {
+  if (!(entity instanceof Api.Chat || entity instanceof Api.Channel)) {
+    throw new Error("This action is only available for groups, supergroups and channels");
+  }
+}
+
+// Writing rights rebuilt from nothing would lift every restriction the call did not name.
+const PERMISSIONS_UNREADABLE = "Could not read the chat's current permissions from Telegram; try again";
+
+const JOIN_NEEDS_MINI_APP =
+  "Joining must be confirmed in a bot mini app; open the link or chat in a Telegram app to finish";
+
+/** Photo/document size entry as teleproto's getThumb sees it (client/methods/downloads.js). */
+type ThumbLike = { className?: string; size?: number; sizes?: number[]; bytes?: { length: number } };
+
+/** teleproto's getThumb ordering: ascending by byte size, PhotoPathSize outlines dropped. */
+function pickThumb(list: ThumbLike[] | undefined, index: number | undefined): ThumbLike | undefined {
+  const key = (t: ThumbLike): number => {
+    switch (t.className) {
+      case "PhotoStrippedSize":
+      case "PhotoCachedSize":
+        return t.bytes?.length ?? 0;
+      case "PhotoSize":
+      case "VideoSize":
+        return t.size ?? 0;
+      case "PhotoSizeProgressive":
+        return Math.max(...(t.sizes ?? []));
+      default:
+        return 0;
+    }
+  };
+  const sorted = [...(list ?? [])].sort((a, b) => key(a) - key(b)).filter((t) => t.className !== "PhotoPathSize");
+  return index === undefined ? sorted.at(-1) : sorted[index];
+}
+
+/** Inline sizes carry their bytes in the message; teleproto serves them without a network download. */
+function isCachedThumb(t: ThumbLike | undefined): boolean {
+  return t?.className === "PhotoCachedSize" || t?.className === "PhotoStrippedSize";
+}
+
+/** Bytes teleproto still copies for an inline size; a stripped one is expanded to a JPEG. */
+function cachedThumbBytes(t: ThumbLike): number {
+  const bytes = t.bytes as (ArrayLike<number> & { length: number }) | undefined;
+  const length = bytes?.length ?? 0;
+  // teleproto's strippedPhotoToJpg: payloads starting with 0x01 get 622 bytes of JPEG headers.
+  return t.className === "PhotoStrippedSize" && length >= 3 && bytes?.[0] === 1 ? length + 622 : length;
+}
+
+/** Bytes teleproto reserves to serve this photo size (0 when it serves nothing). */
+function photoReserveBytes(photo: { sizes?: ThumbLike[]; videoSizes?: ThumbLike[] }, index: number | undefined) {
+  const picked = pickThumb([...(photo.sizes ?? []), ...(photo.videoSizes ?? [])], index);
+  if (!picked || picked.className === "PhotoSizeEmpty") return 0;
+  if (isCachedThumb(picked)) return cachedThumbBytes(picked);
+  if (picked.className === "PhotoSizeProgressive") return Math.max(...(picked.sizes ?? [0]));
+  return picked.size ?? 512;
+}
+
+/**
+ * Answers of the poll in a message, in the order get-poll-results lists them. Votes must carry
+ * each answer's own `option` bytes: the poll's creator picks them (and since layer 237 the
+ * server may assign them and shuffle answers), so a position is not its option.
+ */
+async function loadPoll(client: TelegramClient, peer: Api.TypeEntityLike, messageId: number): Promise<Api.Poll> {
+  const msgs = await client.getMessages(peer, { ids: [messageId] });
+  const media = msgs[0]?.media;
+  if (!(media instanceof Api.MessageMediaPoll)) throw new Error("Message is not a poll");
+  return media.poll as Api.Poll;
+}
+
+function pollOptionBytes(answers: Api.TypePollAnswer[], index: number): Buffer {
+  const answer = Number.isInteger(index) ? (answers[index] as Api.PollAnswer | undefined) : undefined;
+  if (!answer) throw new Error(`Option index ${index} is out of range: the poll has ${answers.length} options`);
+  return Buffer.from(answer.option as Uint8Array);
+}
+
+/**
+ * The UpdateMessagePoll for `pollId` (any poll when omitted) in an answer to getPollResults,
+ * sendVote or editMessage. Its `poll` is optional: results may arrive alone.
+ */
+function pollUpdate(
+  updates: Api.TypeUpdates | undefined,
+  pollId?: { equals(other: unknown): boolean },
+): { poll?: Api.Poll; results?: Api.PollResults } | undefined {
+  const list =
+    updates instanceof Api.Updates || updates instanceof Api.UpdatesCombined
+      ? updates.updates
+      : updates instanceof Api.UpdateShort
+        ? [updates.update]
+        : [];
+  for (const u of list) {
+    if (!(u instanceof Api.UpdateMessagePoll)) continue;
+    if (pollId && !pollId.equals(u.pollId)) continue;
+    return {
+      ...(u.poll instanceof Api.Poll && { poll: u.poll }),
+      ...(u.results instanceof Api.PollResults && { results: u.results }),
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Apply fresh poll results to the snapshot from the message. A `min` update carries public counts
+ * only: the user's own marks (chosen, correct) and anything it omits stay from the snapshot.
+ */
+function mergePollResults(
+  snapshot: Api.PollResults | undefined,
+  fresh: Api.PollResults | undefined,
+): Api.PollResults | undefined {
+  if (!fresh) return snapshot;
+  if (!fresh.min || !snapshot) return fresh;
+  // Counts and their total must come from the same snapshot: a min update missing either one
+  // (or with an empty vector) would pair old per-option counts with a new total (e.g. 300%).
+  if (!fresh.results?.length || fresh.totalVoters == null) return snapshot;
+  const own = new Map(
+    (snapshot.results ?? []).map((r) => [
+      Buffer.from((r as Api.PollAnswerVoters).option as Uint8Array).toString("hex"),
+      r,
+    ]),
+  );
+  const results = fresh.results?.map((r) => {
+    const v = r as Api.PollAnswerVoters;
+    const mine = own.get(Buffer.from(v.option as Uint8Array).toString("hex")) as Api.PollAnswerVoters | undefined;
+    return new Api.PollAnswerVoters({
+      option: v.option,
+      voters: v.voters ?? undefined,
+      chosen: mine?.chosen || undefined,
+      correct: mine?.correct || undefined,
+    } as ConstructorParameters<typeof Api.PollAnswerVoters>[0]);
+  });
+  const keep = <T>(v: T | null | undefined): T | undefined => (v === null ? undefined : v);
+  return new Api.PollResults({
+    hasUnreadVotes: keep(snapshot.hasUnreadVotes),
+    canViewStats: keep(snapshot.canViewStats),
+    results,
+    totalVoters: fresh.totalVoters,
+    recentVoters: keep(fresh.recentVoters ?? snapshot.recentVoters),
+    solution: keep(snapshot.solution),
+    solutionEntities: keep(snapshot.solutionEntities),
+    solutionMedia: keep(snapshot.solutionMedia),
+  });
+}
+
+function pollAnswerLabel(answer: Api.TypePollAnswer | undefined): string {
+  return ((answer as Api.PollAnswer | undefined)?.text as Api.TextWithEntities | undefined)?.text ?? "";
+}
+
 export class TelegramService {
   private client: TelegramClient | null = null;
   private apiId: number;
@@ -668,23 +832,23 @@ export class TelegramService {
   }
 
   /**
-   * True when our sticky `connected` flag disagrees with GramJS about the live transport.
+   * True when our sticky `connected` flag disagrees with the client about the live transport.
    *
    * `this.connected` is set in connect() and cleared only by disconnect()/clearSession()/
-   * logOut() — never when the MTProto socket dies. So once GramJS exhausts its
-   * `connectionRetries` budget the flag stays true, ensureConnected() keeps returning true,
-   * and every tool call is issued on a dead client and hangs forever (issue #71).
+   * logOut() — never when the MTProto socket dies. So once the client gives up reconnecting
+   * the flag stays true, ensureConnected() keeps returning true, and every tool call is
+   * issued on a dead client and hangs forever (issue #71).
    *
-   * GramJS exposes the real state via `get connected()` -> `_sender && _sender.isConnected()`.
-   * Only an explicit `false` counts as dead — deliberately not "any non-true value". The
-   * getter yields `undefined` when there is no sender yet, and a GramJS upgrade that renamed
-   * or dropped the property would read as `undefined` too; under a `!== true` test that would
-   * tear down and rebuild the client on every single call, a reconnect storm worse than the
-   * bug being fixed. With `=== false` an unknown signal degrades to the old behaviour, while
-   * the reported failure (sender present, transport down) still reads `false` and recovers.
+   * teleproto's main sender reports `lifecycle`: "connecting" | "connected" | "reconnecting" |
+   * "dead". Only "dead" is final (user disconnect, or `reconnectRetries` exhausted). The public
+   * `connected` getter is false during an ordinary reconnect too, and tearing the client down
+   * then would reject the requests queued for that reconnect. Anything else, including a
+   * missing or renamed property after an upgrade, reads as alive: unknown must degrade to the
+   * old behaviour, never to a rebuild on every call.
    */
   private isTransportDead(): boolean {
-    return this.client !== null && this.client.connected === false;
+    const sender = (this.client as unknown as { _sender?: { lifecycle?: unknown } } | null)?._sender;
+    return sender?.lifecycle === "dead";
   }
 
   /**
@@ -717,6 +881,25 @@ export class TelegramService {
     this.connected = false;
   }
 
+  /**
+   * Build a client with the configured transport. Throws on invalid TELEGRAM_PROXY_* settings
+   * (teleproto validates an MTProxy secret in the constructor, GramJS did it inside connect()).
+   */
+  private createClient(session: StringSession): TelegramClient {
+    const proxy = resolveProxy();
+    return withRpcCodes(
+      new TelegramClient(session, this.apiId, this.apiHash, {
+        connectionRetries: 5,
+        // GramJS applied connectionRetries to reconnects as well; teleproto splits them and
+        // defaults reconnects to Infinity, which would keep calls waiting on a lost DC forever.
+        reconnectRetries: 5,
+        baseLogger: resolveBaseLogger(),
+        ...this.clientInfo,
+        transport: resolveUseWSS(proxy) ? new WebSocketTransport() : proxy,
+      }),
+    );
+  }
+
   async connect(): Promise<boolean> {
     if (this.connected && this.client && !this.isTransportDead()) return true;
 
@@ -730,14 +913,13 @@ export class TelegramService {
       if (!loaded) return false;
     }
 
-    const session = new StringSession(this.sessionString);
-    const proxy = resolveProxy();
-    this.client = new TelegramClient(session, this.apiId, this.apiHash, {
-      connectionRetries: 5,
-      baseLogger: resolveBaseLogger(),
-      ...this.clientInfo,
-      transport: resolveUseWSS(proxy) ? new WebSocketTransport() : proxy,
-    });
+    try {
+      this.client = this.createClient(new StringSession(this.sessionString));
+    } catch (err: unknown) {
+      // Bad TELEGRAM_PROXY_* settings throw while the client is built, before any network.
+      this.lastError = `Connection error: ${(err as Error)?.message ?? String(err)}`;
+      return false;
+    }
 
     try {
       await this.client.connect();
@@ -864,14 +1046,12 @@ export class TelegramService {
     // Early exit if already aborted — avoids creating a Telegram connection we'd immediately tear down.
     if (signal?.aborted) return { success: false, message: "QR login aborted" };
 
-    const session = new StringSession("");
-    const proxy = resolveProxy();
-    const client = new TelegramClient(session, this.apiId, this.apiHash, {
-      connectionRetries: 5,
-      baseLogger: resolveBaseLogger(),
-      ...this.clientInfo,
-      transport: resolveUseWSS(proxy) ? new WebSocketTransport() : proxy,
-    });
+    let client: TelegramClient;
+    try {
+      client = this.createClient(new StringSession(""));
+    } catch (err: unknown) {
+      return { success: false, message: `QR login failed: ${(err as Error)?.message ?? String(err)}` };
+    }
 
     try {
       await client.connect();
@@ -1047,12 +1227,11 @@ export class TelegramService {
               quoteText: extra.quoteText,
             })
           : buildReplyTo(replyTo, topicId);
-        // GramJS parses md/html via the internal `_parseMessageText` helper. We feature-detect
-        // it so a future GramJS rename surfaces a clear error instead of silently sending plain.
+        // teleproto exports the md/html parser the high-level sendMessage uses.
         let parsedText = text;
         let entities: Api.TypeMessageEntity[] | undefined;
         if (parseMode) {
-          [parsedText, entities] = await _parseMessageText(client, text, parseMode === "html" ? "html" : "md");
+          [parsedText, entities] = await _parseMessageText(client, text, toParseMode(parseMode) ?? false);
         }
         const result = await client.invoke(
           new Api.messages.SendMessage({
@@ -1072,7 +1251,7 @@ export class TelegramService {
       return await client.sendMessage(resolved, {
         message: text,
         ...topicReplyOptions(replyTo, topicId),
-        ...(parseMode ? { parseMode: parseMode === "html" ? "html" : "md" } : {}),
+        ...(parseMode ? { parseMode: toParseMode(parseMode) } : {}),
       });
     }, `sendMessage to ${chatId}`);
   }
@@ -1154,7 +1333,7 @@ export class TelegramService {
         file,
         voiceNote: true,
         caption: opts.caption,
-        parseMode: opts.parseMode,
+        parseMode: toParseMode(opts.parseMode),
         ...topicReplyOptions(opts.replyTo, opts.topicId),
       });
       return { id: message.id };
@@ -1407,7 +1586,7 @@ export class TelegramService {
         file: files,
         caption: captions,
         ...(named ? { forceDocument: true } : {}),
-        parseMode: opts.parseMode,
+        parseMode: toParseMode(opts.parseMode),
         ...topicReplyOptions(opts.replyTo, opts.topicId),
       })) as unknown as Api.Message | Api.Message[] | undefined;
       const ids = Array.isArray(result)
@@ -1547,20 +1726,36 @@ export class TelegramService {
     guard();
     // Fail with the media type up front instead of GramJS's "not implemented" or empty bytes.
     if (isKnownUndownloadable(message.media)) throw notDownloadable(message.media);
-    // SAFETY: GramJS media variants expose document metadata only on documents;
-    // every field here is optional, and actual downloaded bytes are separately
-    // bounded even when metadata is absent or understates the size.
-    const document = (
-      message.media as unknown as { document?: { size?: { toString(): string }; attributes?: { fileName?: string }[] } }
-    ).document;
+    // SAFETY: media variants expose document/photo metadata only on those media (directly or
+    // inside a link preview); every field here is optional, and actual downloaded bytes are
+    // separately bounded even when metadata is absent or understates the size.
+    type DocumentMeta = {
+      id?: unknown;
+      accessHash?: unknown;
+      fileReference?: Buffer;
+      dcId?: number;
+      size?: { toString(): string };
+      attributes?: { fileName?: string }[];
+      thumbs?: ThumbLike[];
+    };
+    type PhotoMeta = { sizes?: ThumbLike[]; videoSizes?: ThumbLike[] };
+    const media = message.media as unknown as {
+      document?: DocumentMeta;
+      photo?: PhotoMeta;
+      webpage?: { document?: DocumentMeta; photo?: PhotoMeta };
+    };
+    // teleproto downloads a link preview's document, else its photo.
+    const document = media.document ?? media.webpage?.document;
+    const photo = document ? undefined : (media.photo ?? media.webpage?.photo);
     const checkFullSize = (): void => {
       if (document?.size !== undefined) guard(Number(document.size.toString()));
+      if (photo) guard(photoReserveBytes(photo, undefined));
     };
-    // GramJS invokes this after each chunk (at most 512 KiB). A thrown error
+    // teleproto invokes this after each chunk (at most 512 KiB). A thrown error
     // closes its iterator; the final guard also covers cached photo sizes,
-    // which don't invoke progressCallback. Metadata denies large documents
-    // BEFORE GramJS allocates the full file. signal is cooperative, not a way
-    // to cancel a currently blocked MTProto request.
+    // which don't invoke progressCallback. teleproto allocates the whole file
+    // before the first chunk, so metadata must deny large documents BEFORE the
+    // call. signal is cooperative, not a way to cancel a blocked MTProto request.
     const progressCallback = (downloaded: { toString(): string }): void => guard(Number(downloaded.toString()));
     const guarded = maxBytes !== undefined || options?.signal ? { progressCallback } : {};
     let isThumb = false;
@@ -1570,11 +1765,56 @@ export class TelegramService {
       try {
         return (await client.downloadMedia(message, params)) as Buffer | undefined;
       } catch (e) {
+        // teleproto throws for media GramJS answered with no bytes (stories, paid media, empty):
+        // keep the coded error callers of ./service handle.
+        if (e instanceof Error && /^Cannot download media of type /.test(e.message)) return undefined;
         throw mapMediaError(e);
       }
     };
-    if (options?.thumb !== undefined) {
-      buffer = await download({ thumb: options.thumb, ...guarded });
+    // A progressive document thumbnail: teleproto would request it by type but size the buffer by
+    // the ORIGINAL (doc.size), so fetch that size directly with its own, bounded size.
+    const downloadProgressiveThumb = async (doc: DocumentMeta, t: ThumbLike & { type?: string }) => {
+      const size = Math.max(...(t.sizes ?? []));
+      guard(size);
+      try {
+        return (await client.downloadFile(
+          new Api.InputDocumentFileLocation({
+            id: doc.id as Api.long,
+            accessHash: doc.accessHash as Api.long,
+            fileReference: doc.fileReference ?? Buffer.alloc(0),
+            thumbSize: t.type ?? "",
+          }),
+          { fileSize: bigInt(size), dcId: doc.dcId, ...guarded },
+        )) as Buffer | undefined;
+      } catch (e) {
+        throw mapMediaError(e);
+      }
+    };
+    // teleproto reserves the whole target buffer before the first chunk, sized from metadata it
+    // picks itself. Mirror that pick and bound it BEFORE the call. A missing or empty document
+    // thumbnail makes teleproto fetch the ORIGINAL (sized doc.size) under a thumb request, so such
+    // a request goes straight to the full path and its size check.
+    const thumb = options?.thumb;
+    let thumbAvailable = false;
+    if (thumb !== undefined && Number.isInteger(thumb) && thumb >= 0) {
+      if (document) {
+        const picked = pickThumb(document.thumbs, thumb) as (ThumbLike & { type?: string }) | undefined;
+        if (picked?.className === "PhotoSizeProgressive" && picked.type && picked.sizes?.length) {
+          buffer = await downloadProgressiveThumb(document, picked);
+          isThumb = !!buffer?.length;
+        }
+        thumbAvailable = !buffer?.length && (isCachedThumb(picked) || typeof picked?.size === "number");
+        if (picked && isCachedThumb(picked)) guard(cachedThumbBytes(picked));
+        else if (thumbAvailable && typeof picked?.size === "number") guard(picked.size);
+      } else if (photo) {
+        guard(photoReserveBytes(photo, thumb));
+        thumbAvailable = true;
+      } else {
+        thumbAvailable = true;
+      }
+    }
+    if (thumbAvailable && !buffer?.length) {
+      buffer = await download({ thumb, ...guarded });
       isThumb = !!buffer?.length;
     }
     // No thumb requested, or this media has no thumbnail at that size → full file.
@@ -2983,9 +3223,6 @@ export class TelegramService {
 
   /**
    * List the songs pinned to a user's profile (`users.getSavedMusic`).
-   *
-   * The request class is hand-rolled (`./tl/saved-music.ts`) because GramJS is pinned at TL
-   * layer 198, which predates this method.
    */
   async getSavedMusic(userId?: string, opts: { offset?: number; limit?: number } = {}): Promise<SavedMusicSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
@@ -3257,7 +3494,7 @@ export class TelegramService {
       message: text,
       schedule: scheduleDate,
       ...(replyTo ? { replyTo } : {}),
-      ...(parseMode ? { parseMode: parseMode === "html" ? "html" : "md" } : {}),
+      ...(parseMode ? { parseMode: toParseMode(parseMode) } : {}),
     });
   }
 
@@ -3316,18 +3553,22 @@ export class TelegramService {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const peer = await this.resolvePeer(chatId);
     const client = this.client;
+    // Map positions to the poll's own option bytes ONCE, outside the retrying call: a retry that
+    // re-read a reshuffled poll would otherwise vote for a different answer than the first try.
+    const poll = await this.rateLimiter.execute(
+      () => loadPoll(client, peer, messageId),
+      `sendPollVote:read ${chatId}/${messageId}`,
+    );
+    const answers = poll.answers ?? [];
+    const options = optionIndexes.map((i) => pollOptionBytes(answers, i));
+    const chosenLabels = optionIndexes.map((i) => pollAnswerLabel(answers[i]));
     return this.rateLimiter.execute(async () => {
-      const options = optionIndexes.map((i) => Buffer.from([i]));
       const result = await client.invoke(new Api.messages.SendVote({ peer, msgId: messageId, options }));
-      const pollMedia = extractPollMediaFromUpdates(result);
-      const results = pollMedia?.results;
-      const poll = pollMedia?.poll;
+      // Counts may arrive without the poll object, so read results on their own, for this poll.
+      const results = pollUpdate(result, poll.id)?.results;
       return {
         totalVoters: results?.totalVoters ?? 0,
-        chosenLabels: optionIndexes.map((i) => {
-          const answer = poll?.answers?.[i] as Api.PollAnswer | undefined;
-          return answer ? (answer.text as Api.TextWithEntities).text : `#${i}`;
-        }),
+        chosenLabels,
         isRetracted: optionIndexes.length === 0,
       };
     }, `sendPollVote ${chatId}/${messageId}`);
@@ -3343,13 +3584,25 @@ export class TelegramService {
         throw new Error("Message is not a poll");
       }
       const pollMedia = msgs[0].media as Api.MessageMediaPoll;
-      // Refresh results from server
+      let poll = pollMedia.poll as Api.Poll;
+      let results = pollMedia.results as Api.PollResults | undefined;
+      // Refresh from the server: the answer is an UpdateMessagePoll with fresh counts and, when
+      // the poll itself changed (closed, answers added), the new poll. Never mix the two.
       try {
-        await client.invoke(new Api.messages.GetPollResults({ peer, msgId: messageId }));
+        const updates = await client.invoke(
+          new Api.messages.GetPollResults({ peer, msgId: messageId, pollHash: poll.hash }),
+        );
+        const fresh = pollUpdate(updates, poll.id);
+        const merged = mergePollResults(results, fresh?.results);
+        // Poll and counts are taken together: when the update's counts were unusable (a partial
+        // min update) its poll is not applied either, or a fresh "closed" would hide that the
+        // old counts are withheld.
+        if (!(fresh?.results && merged === results)) poll = fresh?.poll ?? poll;
+        results = merged;
       } catch {
         // ignore — use whatever is in the message
       }
-      return summarizePoll(pollMedia.poll as Api.Poll, pollMedia.results as Api.PollResults | undefined);
+      return summarizePoll(poll, results);
     }, `getPollResults ${chatId}/${messageId}`);
   }
 
@@ -3365,13 +3618,26 @@ export class TelegramService {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const peer = await this.resolvePeer(chatId);
     const client = this.client;
+    const optionIndex = opts?.optionIndex;
+    // Resolved once, outside the retrying call (see sendPollVote).
+    const option =
+      optionIndex !== undefined
+        ? pollOptionBytes(
+            (
+              await this.rateLimiter.execute(
+                () => loadPoll(client, peer, messageId),
+                `getPollVoters:read ${chatId}/${messageId}`,
+              )
+            ).answers ?? [],
+            optionIndex,
+          )
+        : undefined;
     return this.rateLimiter.execute(async () => {
-      const optionIndex = opts?.optionIndex;
       const result = (await client.invoke(
         new Api.messages.GetPollVotes({
           peer,
           id: messageId,
-          option: optionIndex !== undefined ? Buffer.from([optionIndex]) : undefined,
+          option,
           offset: opts?.offset,
           limit: opts?.limit ?? 20,
         }),
@@ -3454,9 +3720,11 @@ export class TelegramService {
         }),
       );
 
-      // Extract updated voter count from result updates
-      const pollInfo = extractPollMediaFromUpdates(result);
-      const totalVoters = pollInfo?.results?.totalVoters ?? (pollMedia.results as Api.PollResults)?.totalVoters ?? 0;
+      // Updated voter count from the edit's updates; results may arrive without the poll object.
+      const totalVoters =
+        pollUpdate(result, originalPoll.id)?.results?.totalVoters ??
+        (pollMedia.results as Api.PollResults)?.totalVoters ??
+        0;
       return { totalVoters };
     }, `closePoll ${chatId}/${messageId}`);
   }
@@ -3597,7 +3865,7 @@ export class TelegramService {
     }, `togglePaidReactionPrivacy ${chatId}/${messageId}`);
   }
 
-  async getPaidReactionPrivacy(): Promise<{ private: boolean }> {
+  async getPaidReactionPrivacy(): Promise<{ private: boolean; sendAs?: string }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const client = this.client;
     return this.rateLimiter.execute(async () => {
@@ -3610,6 +3878,12 @@ export class TelegramService {
       }
       for (const u of list) {
         if (u instanceof Api.UpdatePaidReactionPrivacy) {
+          // Peer: reactions are shown as one of your channels; report its public ID, no access hash.
+          if (u.private instanceof Api.PaidReactionPrivacyPeer) {
+            const peer = u.private.peer as { channelId?: unknown; userId?: unknown; chatId?: unknown };
+            const id = peer.channelId ?? peer.userId ?? peer.chatId;
+            return { private: false, ...(id !== undefined && { sendAs: String(id) }) };
+          }
           return { private: u.private instanceof Api.PaidReactionPrivacyAnonymous };
         }
       }
@@ -3740,6 +4014,7 @@ export class TelegramService {
 
     if (inviteMatch) {
       const result = await this.client.invoke(new Api.messages.ImportChatInvite({ hash: inviteMatch[1] }));
+      if (result instanceof Api.messages.ChatInviteJoinResultWebView) throw new Error(JOIN_NEEDS_MINI_APP);
       const updates = result instanceof Api.messages.ChatInviteJoinResultOk ? result.updates : undefined;
       const chat = (updates as Api.Updates | undefined)?.chats?.[0];
       if (!chat) throw new Error("Failed to join via invite link");
@@ -3758,7 +4033,9 @@ export class TelegramService {
       throw new Error("Basic groups cannot be joined by username; use an invite link instead.");
     }
     if (entity instanceof Api.Channel) {
-      await this.client.invoke(new Api.channels.JoinChannel({ channel: entity }));
+      // Since layer 237 joining can also stop at a bot mini app confirmation, not only via invite.
+      const result = await this.client.invoke(new Api.channels.JoinChannel({ channel: entity }));
+      if (result instanceof Api.messages.ChatInviteJoinResultWebView) throw new Error(JOIN_NEEDS_MINI_APP);
       return {
         id: entity.id.toString(),
         title: entity.title ?? "Unknown",
@@ -3944,6 +4221,7 @@ export class TelegramService {
     if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
 
     const entity = await this.resolveChat(chatId);
+    requireGroup(entity);
     const invited: string[] = [];
     const failed: string[] = [];
 
@@ -3981,6 +4259,7 @@ export class TelegramService {
     if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
 
     const entity = await this.resolveChat(chatId);
+    requireGroup(entity);
     const user = await this.client.getEntity(userId);
     if (!(user instanceof Api.User)) throw new Error("Target is not a user");
     const inputUser = new Api.InputUser({ userId: user.id, accessHash: user.accessHash ?? bigInt.zero });
@@ -4049,6 +4328,7 @@ export class TelegramService {
     if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
 
     const entity = await this.resolveChat(chatId);
+    requireGroup(entity);
 
     if (options.title) {
       if (entity instanceof Api.Channel) {
@@ -4277,11 +4557,17 @@ export class TelegramService {
         const fullChannel = full?.chats?.find(
           (c): c is Api.Channel => c instanceof Api.Channel && c.id.equals(entity.id),
         );
-        currentRights = (fullChannel?.defaultBannedRights as unknown as Record<string, unknown>) ?? undefined;
+        if (!fullChannel) throw new Error(PERMISSIONS_UNREADABLE);
+        currentRights = (fullChannel.defaultBannedRights as unknown as Record<string, unknown>) ?? undefined;
       } else if (entity instanceof Api.Chat) {
         const full = await this.client?.invoke(new Api.messages.GetFullChat({ chatId: entity.id }));
         const fullChat = full?.chats?.find((c): c is Api.Chat => c instanceof Api.Chat && c.id.equals(entity.id));
-        currentRights = (fullChat?.defaultBannedRights as unknown as Record<string, unknown>) ?? undefined;
+        if (!fullChat) throw new Error(PERMISSIONS_UNREADABLE);
+        currentRights = (fullChat.defaultBannedRights as unknown as Record<string, unknown>) ?? undefined;
+      } else {
+        // Other kinds (users, layer-237 communities): their current rights are not read here,
+        // and writing a mask rebuilt from nothing would lift every restriction not named.
+        throw new Error("Default permissions can only be changed for groups and supergroups");
       }
       const peer = await this.client?.getInputEntity(entity);
       if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
@@ -4347,7 +4633,21 @@ export class TelegramService {
       if (!entity.megagroup) {
         throw new Error("Forum mode is only available for supergroups, not broadcast channels");
       }
-      await this.client?.invoke(new Api.channels.ToggleForum({ channel: entity, enabled }));
+      // `tabs` and `sidebar` are required Bools since layer 237: omitting them serialized as
+      // false and reset the group's topic layout on every call. Keep what the group has NOW:
+      // the resolved entity may be cached from before a change made in another app.
+      const fresh = await this.client?.invoke(new Api.channels.GetChannels({ id: [entity] }));
+      const layout = fresh?.chats.find((c): c is Api.Channel => c instanceof Api.Channel && c.id.equals(entity.id));
+      if (!layout) throw new Error("Could not read the group's current forum layout from Telegram; try again");
+      await this.client?.invoke(
+        new Api.channels.ToggleForum({
+          channel: entity,
+          enabled,
+          tabs: layout.forumTabs ?? false,
+          sidebar: layout.forumSidebar ?? false,
+        }),
+      );
+      this.entityCache.delete(chatId);
     }, `toggleForumMode ${chatId}`);
   }
 
@@ -5316,10 +5616,19 @@ export class TelegramService {
     newNoncontactPeersRequirePremium?: boolean;
   }): Promise<void> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    if (Object.values(opts).every((v) => v === undefined)) return;
     const current = await this.client.invoke(new Api.account.GetGlobalPrivacySettings());
+    // A deserialized absent optional field reads as null; pass it on as "not set".
+    const keep = <T>(v: T | null | undefined): T | undefined => (v === null ? undefined : v);
     await this.client.invoke(
       new Api.account.SetGlobalPrivacySettings({
         settings: new Api.GlobalPrivacySettings({
+          // Settings this tool does not expose are sent back as they are: rebuilding the object
+          // from the exposed fields only dropped the layer-237 ones (gift button, paid messages
+          // from non-contacts, disallowed gifts) on every change.
+          displayGiftsButton: keep(current.displayGiftsButton),
+          noncontactPeersPaidStars: keep(current.noncontactPeersPaidStars),
+          disallowedGifts: keep(current.disallowedGifts),
           archiveAndMuteNewNoncontactPeers:
             opts.archiveAndMuteNewNoncontactPeers ?? current.archiveAndMuteNewNoncontactPeers,
           keepArchivedUnmuted: opts.keepArchivedUnmuted ?? current.keepArchivedUnmuted,
@@ -6178,7 +6487,7 @@ export class TelegramService {
     parseMode?: "md" | "html",
   ): Promise<{ text: string; entities?: Api.TypeMessageEntity[] }> {
     if (!this.client || !parseMode) return { text };
-    const [parsedText, entities] = await _parseMessageText(this.client, text, parseMode === "md" ? "markdown" : "html");
+    const [parsedText, entities] = await _parseMessageText(this.client, text, toParseMode(parseMode) ?? false);
     return { text: parsedText, entities: entities?.length ? entities : undefined };
   }
 
@@ -6795,7 +7104,7 @@ export class TelegramService {
       let caption = opts.caption;
       let entities: Api.TypeMessageEntity[] | undefined;
       if (opts.caption && opts.parseMode) {
-        [caption, entities] = await _parseMessageText(client, opts.caption, opts.parseMode === "html" ? "html" : "md");
+        [caption, entities] = await _parseMessageText(client, opts.caption, toParseMode(opts.parseMode) ?? false);
       }
       const result = await client.invoke(
         new Api.stories.SendStory({
@@ -6857,11 +7166,7 @@ export class TelegramService {
       if (opts.caption !== undefined) {
         changed.push("caption");
         if (opts.caption && opts.parseMode) {
-          [caption, entities] = await _parseMessageText(
-            client,
-            opts.caption,
-            opts.parseMode === "html" ? "html" : "md",
-          );
+          [caption, entities] = await _parseMessageText(client, opts.caption, toParseMode(opts.parseMode) ?? false);
         }
       }
       let privacyRules: Api.TypeInputPrivacyRule[] | undefined;
@@ -7008,7 +7313,9 @@ export class TelegramService {
         const date = (result as Api.OutboxReadDate).date;
         return { readAt: new Date(date * 1000).toISOString() };
       } catch (e) {
-        if (/NOT_READ_YET/i.test((e as Error).message ?? "")) return { readAt: null };
+        if (/NOT_READ_YET/i.test(rpcErrorReason(e)) || /NOT_READ_YET/i.test((e as Error).message ?? "")) {
+          return { readAt: null };
+        }
         throw e;
       }
     }, `getOutboxReadDate ${chatId}/${messageId}`);

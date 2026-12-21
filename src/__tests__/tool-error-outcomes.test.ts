@@ -57,7 +57,7 @@ describe("getMyRole outside the chat", () => {
     );
     assert.deepStrictEqual(await service.getMyRole("@test"), {
       role: "not a member",
-      chatId: "777",
+      chatId: "-100777",
       chatName: "Test",
     });
   });

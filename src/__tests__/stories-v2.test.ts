@@ -16,6 +16,7 @@ import {
   summarizeReportResult,
   TelegramService,
 } from "../telegram-client.js";
+import { markedPeerId } from "../telegram-helpers.js";
 
 // ─── MockClient helpers ─────────────────────────────────────────────────────
 
@@ -25,6 +26,7 @@ interface Internals {
 }
 
 type MockClient = {
+  session: { getInputEntity: (peer: unknown) => unknown };
   invoke: (req: unknown) => Promise<unknown>;
   getInputEntity: (peer: unknown) => Promise<unknown>;
   uploadFile: (opts: unknown) => Promise<unknown>;
@@ -40,7 +42,23 @@ function makeService(
       invocations.push(req);
       return responder(req);
     },
-    getInputEntity: async (peer) => peer,
+    // teleproto's session holds the peers these stories belong to.
+    session: {
+      getInputEntity: (peer: unknown) => {
+        const id = markedPeerId(peer as Api.TypePeer);
+        if (/^-100\d+$/.test(id))
+          return new Api.InputPeerChannel({ channelId: bigInt(id.slice(4)), accessHash: bigInt(1) });
+        return new Api.InputPeerUser({ userId: bigInt(id), accessHash: bigInt(1) });
+      },
+    },
+    // Like teleproto's cache: a numeric ID it knows comes back as an input peer with access hash.
+    getInputEntity: async (peer) => {
+      const id = String(peer);
+      if (/^-100\d+$/.test(id))
+        return new Api.InputPeerChannel({ channelId: bigInt(id.slice(4)), accessHash: bigInt(1) });
+      if (/^\d+$/.test(id)) return new Api.InputPeerUser({ userId: bigInt(id), accessHash: bigInt(1) });
+      return peer;
+    },
     uploadFile: async (opts) => {
       if (uploadResponder) return uploadResponder(opts);
       return { id: bigInt(1), parts: 1 };

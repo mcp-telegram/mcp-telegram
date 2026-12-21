@@ -114,7 +114,7 @@ describe("summarizeGroupCallParticipant", () => {
       source: 2,
     });
     const out = summarizeGroupCallParticipant(p);
-    assert.deepStrictEqual(out.peer, { kind: "channel", id: "500" });
+    assert.deepStrictEqual(out.peer, { kind: "channel", id: "-100500" });
     assert.strictEqual(out.volume, undefined);
     assert.strictEqual(out.about, undefined);
     assert.strictEqual(out.raiseHandRating, undefined);

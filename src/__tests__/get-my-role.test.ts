@@ -86,7 +86,7 @@ describe("getMyRole", () => {
       "InputUserSelf cannot be cast to InputPeer and fails at serialization time",
     );
     assert.equal(result.role, "admin");
-    assert.equal(result.chatId, "777");
+    assert.equal(result.chatId, "-100777");
     assert.equal(result.chatName, "Test Channel");
   });
 

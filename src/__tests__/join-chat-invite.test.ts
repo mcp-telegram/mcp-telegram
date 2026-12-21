@@ -29,7 +29,7 @@ describe("joinChat via invite link", () => {
     const service = makeService(new Api.messages.ChatInviteJoinResultOk({ updates }));
     assert.deepStrictEqual(await service.joinChat("https://t.me/+AbCdEf123"), {
       status: "joined",
-      id: "777",
+      id: "-100777",
       title: "Joined",
       type: "channel",
     });
@@ -72,7 +72,7 @@ describe("joinChat by username", () => {
     const service = makeByName(new Api.messages.ChatInviteJoinResultOk({ updates }));
     assert.deepStrictEqual(await service.joinChat("@channel"), {
       status: "joined",
-      id: "777",
+      id: "-100777",
       title: "Test",
       type: "channel",
     });

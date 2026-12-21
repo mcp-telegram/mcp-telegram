@@ -50,7 +50,7 @@ describe("getContactStatus", () => {
     assert.deepStrictEqual(await svc.getContactStatus("anna"), { id: "11", kind: "user", isContact: true });
     assert.deepStrictEqual(await svc.getContactStatus("stranger"), { id: "14", kind: "user", isContact: false });
     assert.deepStrictEqual(await svc.getContactStatus("helper"), { id: "15", kind: "bot", isContact: false });
-    assert.deepStrictEqual(await svc.getContactStatus("news"), { id: "12", kind: "other", isContact: false });
+    assert.deepStrictEqual(await svc.getContactStatus("news"), { id: "-10012", kind: "other", isContact: false });
     // Ни GetContacts, ни других запросов: только getEntity на одного пользователя
     assert.strictEqual(invoked.length, 0);
   });

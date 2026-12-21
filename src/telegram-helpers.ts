@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
-import type { SavedMusicResponse } from "./tl/saved-music.js";
+import { Api } from "teleproto/tl/index.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
 /**
@@ -414,54 +413,81 @@ export type MessageButtonDescriptor = {
   quiz?: boolean;
 };
 
+const KEYBOARD_BUTTON_TYPES: Record<(Api.TypeButtonType | Api.TypeInlineButtonType)["className"], string> = {
+  ButtonTypeDefault: "KeyboardButton",
+  ButtonTypeRequestPhone: "KeyboardButtonRequestPhone",
+  ButtonTypeRequestGeoLocation: "KeyboardButtonRequestGeoLocation",
+  ButtonTypeRequestPoll: "KeyboardButtonRequestPoll",
+  ButtonTypeRequestPeer: "KeyboardButtonRequestPeer",
+  InputButtonTypeRequestPeer: "InputKeyboardButtonRequestPeer",
+  ButtonTypeSimpleWebView: "KeyboardButtonSimpleWebView",
+  InlineButtonTypeUrl: "KeyboardButtonUrl",
+  InlineButtonTypeUrlAuth: "KeyboardButtonUrlAuth",
+  InputInlineButtonTypeUrlAuth: "InputKeyboardButtonUrlAuth",
+  InlineButtonTypeWebView: "KeyboardButtonWebView",
+  InlineButtonTypeCallback: "KeyboardButtonCallback",
+  InlineButtonTypeGame: "KeyboardButtonGame",
+  InlineButtonTypeBuy: "KeyboardButtonBuy",
+  InlineButtonTypeSwitchInline: "KeyboardButtonSwitchInline",
+  InlineButtonTypeUserProfile: "KeyboardButtonUserProfile",
+  InputInlineButtonTypeUserProfile: "InputKeyboardButtonUserProfile",
+  InlineButtonTypeCopy: "KeyboardButtonCopy",
+  InlineButtonTypeDisabled: "KeyboardButtonDisabled",
+};
+
+export function keyboardButtonType(button: Api.TypeKeyboardButton | Api.TypeKeyboardInlineButton): string {
+  return KEYBOARD_BUTTON_TYPES[button.type.className];
+}
+
 export function describeKeyboardButton(
-  button: Api.TypeKeyboardButton,
+  button: Api.TypeKeyboardButton | Api.TypeKeyboardInlineButton,
   row: number,
   col: number,
 ): MessageButtonDescriptor {
+  const { type } = button;
   const base: MessageButtonDescriptor = {
     row,
     col,
-    type: button.className,
-    label: "text" in button && typeof (button as { text?: unknown }).text === "string" ? button.text : "",
+    type: keyboardButtonType(button),
+    label: button.text,
   };
-  if (button instanceof Api.KeyboardButtonCallback) {
-    base.data = Buffer.from(button.data as Uint8Array).toString("base64");
-    if (button.requiresPassword) base.requiresPassword = true;
+  if (type instanceof Api.InlineButtonTypeCallback) {
+    base.data = Buffer.from(type.data as Uint8Array).toString("base64");
+    if (type.requiresPassword) base.requiresPassword = true;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonUrl) {
-    base.url = button.url;
+  if (type instanceof Api.InlineButtonTypeUrl) {
+    base.url = type.url;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonUrlAuth) {
-    base.url = button.url;
-    base.buttonId = button.buttonId;
+  if (type instanceof Api.InlineButtonTypeUrlAuth) {
+    base.url = type.url;
+    base.buttonId = type.buttonId;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonSwitchInline) {
-    base.switchQuery = button.query;
-    base.samePeer = Boolean(button.samePeer);
+  if (type instanceof Api.InlineButtonTypeSwitchInline) {
+    base.switchQuery = type.query;
+    base.samePeer = Boolean(type.samePeer);
     return base;
   }
-  if (button instanceof Api.KeyboardButtonWebView || button instanceof Api.KeyboardButtonSimpleWebView) {
-    base.url = button.url;
+  if (type instanceof Api.InlineButtonTypeWebView || type instanceof Api.ButtonTypeSimpleWebView) {
+    base.url = type.url;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonUserProfile) {
-    base.userId = button.userId?.toString();
+  if (type instanceof Api.InlineButtonTypeUserProfile) {
+    base.userId = type.userId?.toString();
     return base;
   }
-  if (button instanceof Api.KeyboardButtonRequestPoll) {
-    if (button.quiz) base.quiz = true;
+  if (type instanceof Api.ButtonTypeRequestPoll) {
+    if (type.quiz) base.quiz = true;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonRequestPeer) {
-    base.buttonId = button.buttonId;
+  if (type instanceof Api.ButtonTypeRequestPeer) {
+    base.buttonId = type.buttonId;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonCopy) {
-    base.copyText = button.copyText;
+  if (type instanceof Api.InlineButtonTypeCopy) {
+    base.copyText = type.copyText;
     return base;
   }
   return base;
@@ -893,8 +919,12 @@ export type SavedMusicSummary = {
  * `id` and `size` are big-integer instances and must be stringified: JSON.stringify emits
  * `{}` for them otherwise.
  */
-export function summarizeSavedMusic(response: SavedMusicResponse, offset: number): SavedMusicSummary {
-  const tracks: SavedMusicTrack[] = response.documents.map((doc) => {
+export function summarizeSavedMusic(response: Api.users.TypeSavedMusic, offset: number): SavedMusicSummary {
+  const documents =
+    response instanceof Api.users.SavedMusic
+      ? response.documents.filter((doc): doc is Api.Document => doc instanceof Api.Document)
+      : [];
+  const tracks: SavedMusicTrack[] = documents.map((doc) => {
     const track: SavedMusicTrack = { id: doc.id.toString() };
     if (doc.mimeType) track.mimeType = doc.mimeType;
     if (doc.size !== undefined) track.size = doc.size.toString();
@@ -916,7 +946,7 @@ export function summarizeSavedMusic(response: SavedMusicResponse, offset: number
   });
 
   const out: SavedMusicSummary = { count: response.count, tracks };
-  if (response.notModified) out.notModified = true;
+  if (response instanceof Api.users.SavedMusicNotModified) out.notModified = true;
   // Derive the page boundary from `count`, not `tracks.length < limit` — the two disagree
   // when the server short-pages a non-final page.
   const consumed = offset + tracks.length;
@@ -1176,7 +1206,7 @@ export function summarizeStarsTransaction(tx: Api.TypeStarsTransaction): StarsTr
   const t = tx as Api.StarsTransaction;
   return {
     id: t.id,
-    stars: summarizeStarsAmount(t.stars),
+    stars: summarizeStarsAmount(t.amount),
     date: t.date,
     peer: summarizeStarsTransactionPeer(t.peer),
     refund: t.refund,

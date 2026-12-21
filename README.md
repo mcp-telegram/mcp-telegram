@@ -26,7 +26,7 @@ Try a search on your own notes, replacing “Lighthouse” with your project nam
 
 ## Features
 
-- **Personal account** — [GramJS](https://github.com/gram-js/gramjs) connects to Telegram using MTProto. You can search existing messages without exporting chats or adding a bot.
+- **Personal account** — [teleproto](https://docs.teleproto.dev) connects to Telegram using MTProto. You can search existing messages without exporting chats or adding a bot.
 - **Full-featured** -- messaging, reactions, polls, scheduled messages, stickers, media, contacts, and more
 - **Forum Topics** -- list topics, read per-topic messages, send to specific topics, per-topic unread counts
 - **Stickers** -- search sticker sets, browse installed/recent stickers, send stickers to any chat
@@ -168,9 +168,9 @@ npx @overpod/mcp-telegram
 | `TELEGRAM_PROXY_USERNAME` | Optional proxy auth |
 | `TELEGRAM_PROXY_PASSWORD` | Optional proxy auth |
 
-### Connecting via WSS (port 443)
+### Connecting via WSS
 
-If your VPS or hosting IP is reachable on outbound port `443` but not the default MTProto port `80` (some cloud providers ban port `80` on Telegram DC IP ranges as anti-abuse policy), set:
+The client connects over TCP on port `443` by default. If only HTTPS/WebSocket traffic gets through, set:
 
 ```bash
 TELEGRAM_USE_WSS=true npx @overpod/mcp-telegram
@@ -178,7 +178,7 @@ TELEGRAM_USE_WSS=true npx @overpod/mcp-telegram
 
 | Variable | Description |
 |----------|-------------|
-| `TELEGRAM_USE_WSS` | When `true`, gramJS uses port `443` instead of `80` for the MTProto TCPFull transport. Default: `false`. Cannot be combined with `TELEGRAM_PROXY_*` (gramJS limitation) — if both are set, `useWSS` is ignored and the proxy takes precedence (a warning is logged). |
+| `TELEGRAM_USE_WSS` | When `true`, connects over WebSocket (`wss://`, port `443`) instead of TCP. Default: `false`. Ignored when `TELEGRAM_PROXY_*` is set: the proxy takes precedence (a warning is logged). |
 
 ## Installation Options
 
@@ -440,7 +440,7 @@ npm run format     # Format code with Biome
 ```
 src/
   index.ts            -- MCP server entry point
-  telegram-client.ts  -- TelegramService class (GramJS wrapper)
+  telegram-client.ts  -- TelegramService class (teleproto wrapper)
   qr-login-cli.ts     -- CLI utility for QR code login
   tools/              -- Modular tool definitions
     auth.ts           -- Connection & login
@@ -464,7 +464,7 @@ src/
 ## Tech Stack
 
 - **[TypeScript](https://www.typescriptlang.org/)** -- ES2022, ESM modules
-- **[GramJS](https://github.com/gram-js/gramjs)** (`telegram`) -- Telegram MTProto client
+- **[teleproto](https://docs.teleproto.dev)** (`teleproto`) -- Telegram MTProto client
 - **[@modelcontextprotocol/sdk](https://modelcontextprotocol.io/)** -- MCP server framework
 - **[Zod](https://zod.dev/)** -- Runtime schema validation for tool parameters
 - **[Biome](https://biomejs.dev/)** -- Linter and formatter

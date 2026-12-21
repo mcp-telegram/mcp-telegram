@@ -10,8 +10,8 @@
  *     and files above 10 MiB use the "big" calls with the part count known up front.
  */
 import bigInt from "big-integer";
-import type { TelegramClient } from "telegram";
-import { Api } from "telegram/tl/index.js";
+import type { TelegramClient } from "teleproto";
+import { Api } from "teleproto/tl/index.js";
 import { generateRandomBigInt } from "./telegram-helpers.js";
 
 /** Telegram's upload cap for regular accounts: 4000 parts of 512 KiB. */

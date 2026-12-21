@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.50.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.49.1...v1.50.0) (2026-12-21)
+
+
+### Added
+
+* **client:** move from GramJS to teleproto (TL layer 237) ([#155](https://github.com/mcp-telegram/mcp-telegram/issues/155)) ([89775e4](https://github.com/mcp-telegram/mcp-telegram/commit/89775e4506cfde59ae7b28c863ce7aa59ec5f241))
+
+
+### Documentation
+
+* require Node.js 22 or later, as CI tests ([#161](https://github.com/mcp-telegram/mcp-telegram/issues/161)) ([0bf47f4](https://github.com/mcp-telegram/mcp-telegram/commit/0bf47f4e641fa2a425483e63449ef10226a336d7))
+
 ## [1.49.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.49.0...v1.49.1) (2026-12-21)
 
 

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import bigInt from "big-integer";
 import { HTMLParser } from "teleproto/extensions/html.js";
 import { Api } from "teleproto/tl/index.js";
+import { getPeerId } from "teleproto/Utils.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
 /**
@@ -148,7 +149,10 @@ export function describeAdminLogDetails(
     return `sticker set changed`;
   }
   if (action instanceof Api.ChannelAdminLogEventActionChangeLinkedChat) {
-    return `${action.prevValue.toString()} → ${action.newValue.toString()}`;
+    // Linked chats are channels (a discussion supergroup); 0 means none.
+    const linked = (v: bigInt.BigInteger) =>
+      v.toString() === "0" ? "none" : markedPeerId(new Api.PeerChannel({ channelId: v }));
+    return `${linked(action.prevValue)} → ${linked(action.newValue)}`;
   }
   if (action instanceof Api.ChannelAdminLogEventActionStopPoll) {
     return `poll in message #${action.message instanceof Api.Message ? action.message.id : "?"}`;
@@ -535,11 +539,25 @@ export type ChannelDifferenceSummary = {
   fallback?: { kind: "tooLong"; suggestedAction: string };
 };
 
+/**
+ * Marked chat ID, the form the chat tools accept back: users as the bare number,
+ * basic groups as -<id>, channels and supergroups as -100<id>. A bare channel ID
+ * would be read back as a user. Falls back to the bare id for what teleproto
+ * cannot mark (UserEmpty, InputPeerSelf/Empty).
+ */
+export function markedPeerId(peer: Api.TypePeer | Api.TypeInputPeer | Api.TypeUser | Api.TypeChat): string {
+  try {
+    return getPeerId(peer);
+  } catch {
+    return "id" in peer && peer.id !== undefined ? peer.id.toString() : "0";
+  }
+}
+
 export function peerToCompact(peer: Api.TypePeer | undefined): CompactPeer | undefined {
   if (!peer) return undefined;
-  if (peer instanceof Api.PeerUser) return { kind: "user", id: peer.userId.toString() };
-  if (peer instanceof Api.PeerChat) return { kind: "chat", id: peer.chatId.toString() };
-  if (peer instanceof Api.PeerChannel) return { kind: "channel", id: peer.channelId.toString() };
+  if (peer instanceof Api.PeerUser) return { kind: "user", id: markedPeerId(peer) };
+  if (peer instanceof Api.PeerChat) return { kind: "chat", id: markedPeerId(peer) };
+  if (peer instanceof Api.PeerChannel) return { kind: "channel", id: markedPeerId(peer) };
   return undefined;
 }
 
@@ -581,7 +599,7 @@ function collectDeletedMessageIds(updates: Api.TypeUpdate[]): Array<{ peer?: Com
       out.push({ messageIds: u.messages });
     } else if (u instanceof Api.UpdateDeleteChannelMessages) {
       out.push({
-        peer: { kind: "channel", id: u.channelId.toString() },
+        peer: { kind: "channel", id: markedPeerId(new Api.PeerChannel({ channelId: u.channelId })) },
         messageIds: u.messages,
       });
     }
@@ -1546,7 +1564,7 @@ export function summarizeDiscussionMessage(result: Api.messages.DiscussionMessag
   for (const chat of result.chats ?? []) {
     const isBroadcast = "broadcast" in chat && (chat as Api.Channel).broadcast;
     if (!isBroadcast) {
-      discussionGroupId = `-100${chat.id.toString()}`;
+      discussionGroupId = markedPeerId(chat);
       break;
     }
   }
@@ -1579,7 +1597,8 @@ export function summarizeGroupsForDiscussion(result: Api.messages.TypeChats): Gr
   const chats = "chats" in result ? result.chats : [];
   return {
     groups: chats.map((c) => {
-      const id = `-100${c.id.toString()}`;
+      // GetGroupsForDiscussion also returns basic groups (to be upgraded), so not always -100<id>
+      const id = markedPeerId(c);
       const title = "title" in c ? (c as Api.Channel).title : "";
       const username = "username" in c ? ((c as Api.Channel).username ?? undefined) : undefined;
       const participantsCount =
@@ -1720,9 +1739,9 @@ export function extractPollMediaFromUpdates(
 }
 
 export function extractPeerId(peer: Api.TypePeer): string {
-  if (peer instanceof Api.PeerUser) return peer.userId.toString();
-  if (peer instanceof Api.PeerChat) return peer.chatId.toString();
-  if (peer instanceof Api.PeerChannel) return peer.channelId.toString();
+  if (peer instanceof Api.PeerUser || peer instanceof Api.PeerChat || peer instanceof Api.PeerChannel) {
+    return markedPeerId(peer);
+  }
   return "0";
 }
 
@@ -1760,9 +1779,9 @@ export type PeerSummary = {
 };
 
 export function summarizePeer(peer: Api.TypePeer): PeerSummary {
-  if (peer instanceof Api.PeerUser) return { id: peer.userId.toString(), type: "user" };
-  if (peer instanceof Api.PeerChat) return { id: peer.chatId.toString(), type: "chat" };
-  return { id: (peer as Api.PeerChannel).channelId.toString(), type: "channel" };
+  if (peer instanceof Api.PeerUser) return { id: markedPeerId(peer), type: "user" };
+  if (peer instanceof Api.PeerChat) return { id: markedPeerId(peer), type: "chat" };
+  return { id: markedPeerId(peer), type: "channel" };
 }
 
 export type ResolvedBusinessChatLinkSummary = {

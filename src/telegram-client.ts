@@ -77,6 +77,7 @@ import {
   extractStoryIdFromUpdates,
   generateRandomBigInt,
   keyboardButtonType,
+  markedPeerId,
   mergeBannedRights,
   reactionToEmoji,
   summarizeAllStories,
@@ -180,6 +181,7 @@ export {
   extractPeerId,
   extractPollMediaFromUpdates,
   extractStoryIdFromUpdates,
+  markedPeerId,
   mergeBannedRights,
   peerToCompact,
   reactionToEmoji,
@@ -288,7 +290,7 @@ function isEntityNotFound(e: unknown): boolean {
   const code = (e as { errorMessage?: unknown })?.errorMessage;
   if (code === "USERNAME_NOT_OCCUPIED" || code === "USERNAME_INVALID" || code === "PEER_ID_INVALID") return true;
   const message = e instanceof Error ? e.message : "";
-  return /Cannot find any entity|Could not find the input entity|No user has/i.test(message);
+  return /Cannot find any entity|Could not find the input entity|No user has|Cannot find chat/i.test(message);
 }
 
 function missingInviteeIds(result: unknown): string[] {
@@ -567,30 +569,139 @@ function rpcCode(e: unknown): string | undefined {
 }
 /** Errors that mean the referenced chat does not exist or is not known to this account. */
 const UNKNOWN_PEER_RE =
-  /Could not find|Cannot find|No user has|not found|USERNAME_NOT_OCCUPIED|USERNAME_INVALID|PEER_ID_INVALID|CHANNEL_INVALID|CHAT_ID_INVALID/i;
+  /Could not find the input entity|Could not find input entity|Cannot find any entity|Cannot find chat|No user has|USERNAME_NOT_OCCUPIED|USERNAME_INVALID|(?<!OFFSET_)PEER_ID_INVALID|CHANNEL_INVALID|CHAT_ID_INVALID/i;
 
 /**
- * Find the dialog entity for a numeric chat ID. IDs reach us in two shapes:
- *   • bare positive  (e.g. 1004294063929 for a channel, 8959122940 for a
- *     user) — what get-chat-info/search emit and what GramJS can't
- *     disambiguate; match it against any entity's bare id.
- *   • marked         (-100<id> for channels, -<id> for basic groups) — the
- *     sign/-100 prefix carries the type, so require the entity to match that
- *     exact marked form, otherwise a group "-123" could wrongly match a user
- *     with bare id 123.
+ * Find the dialog entity for a numeric chat ID (owner decision 21.12.2026):
+ *   • marked (-100<id> for a channel, -<id> for a basic group): exactly that chat;
+ *   • bare positive: a user with that id; if there is none, a channel or group with that bare
+ *     id — what tools printed before they switched to marked IDs, so old IDs keep working.
  */
 function findDialogEntityById(dialogs: { entity?: ChatEntity }[], chatId: string): ChatEntity | undefined {
-  const isMarked = chatId.startsWith("-");
-  return dialogs.find((d) => {
-    const entity = d.entity;
-    if (!entity?.id) return false;
-    const bare = entity.id.toString();
-    if (!isMarked) return chatId === bare;
-    if (entity instanceof Api.Channel) return chatId === `-100${bare}`;
-    if (entity instanceof Api.Chat) return chatId === `-${bare}`;
-    return false;
-  })?.entity;
+  const entities = dialogs.map((d) => d.entity).filter((e): e is ChatEntity => Boolean(e?.id));
+  if (chatId.startsWith("-")) {
+    return entities.find((e) => !(e instanceof Api.User) && markedPeerId(e) === chatId);
+  }
+  const sameNumber = entities.filter((e) => e.id.toString() === chatId);
+  return sameNumber.find((e) => e instanceof Api.User) ?? sameNumber[0];
 }
+
+/**
+ * Whether an entity teleproto returned for a numeric ID really is that ID (same rules as
+ * findDialogEntityById). teleproto can answer an ID it does not know by display name from its
+ * session; such an answer must never stand in for the chat the caller meant.
+ */
+function entityMatchesNumericId(entity: unknown, chatId: string): boolean {
+  const e = entity as ChatEntity | undefined;
+  if (!e?.id) return false;
+  if (chatId.startsWith("-")) return !(e instanceof Api.User) && markedPeerId(e) === chatId;
+  return e.id.toString() === chatId;
+}
+
+const FLOOD_RE = /FLOOD|wait of \d+ seconds/i;
+
+/** A failure reading the chat list, reworded if it sounds like "no such chat" (OFFSET_PEER_ID_INVALID). */
+function asOperational(e: unknown): unknown {
+  if (e instanceof ChatLookupError || !isUnknownPeerError(e)) return e;
+  return new Error(DIALOG_LIST_UNFINISHED);
+}
+
+/** An error that means "no such chat for this account", as opposed to a flood wait or network failure. */
+function isUnknownPeerError(e: unknown): boolean {
+  return UNKNOWN_PEER_RE.test(e instanceof Error ? e.message : String(e));
+}
+
+/** A marked chat ID (-100<id> channel, -<id> basic group) names exactly one chat. */
+function isMarkedId(chatId: string): boolean {
+  return chatId.startsWith("-");
+}
+
+/** A user, as an entity or an input peer (InputPeerSelf: the account itself). */
+function isUserLike(x: unknown): boolean {
+  return x instanceof Api.User || x instanceof Api.InputPeerUser || x instanceof Api.InputPeerSelf;
+}
+
+function isChatEntity(x: unknown): x is ChatEntity {
+  return (
+    x instanceof Api.User ||
+    x instanceof Api.Chat ||
+    x instanceof Api.Channel ||
+    // A chat or channel the account was banned from is still that chat (get-chat-info reports it).
+    x instanceof Api.ChatForbidden ||
+    x instanceof Api.ChannelForbidden ||
+    // Layer 237 communities are marked like channels (-100<id>).
+    x instanceof Api.Community ||
+    x instanceof Api.CommunityForbidden
+  );
+}
+
+/** For a bare number a user wins over a channel or group with that number (owner decision 21.12.2026). */
+function preferUser<A, B>(a: A | undefined, b: B | undefined): A | B | undefined {
+  if (isUserLike(a)) return a;
+  if (isUserLike(b)) return b;
+  return a ?? b;
+}
+
+/**
+ * What teleproto's getInputEntity answer is for a numeric ID: "exact" (a marked ID's very chat,
+ * or a user for a bare number), "provisional" (a channel or group with a bare number) or
+ * "other" (another chat, e.g. picked by display name).
+ */
+function inputPeerKindFor(input: unknown, chatId: string): "exact" | "provisional" | "other" {
+  const channelId = /^-100([1-9]\d*)$/.exec(chatId)?.[1];
+  if (channelId)
+    return input instanceof Api.InputPeerChannel && input.channelId.toString() === channelId ? "exact" : "other";
+  if (isMarkedId(chatId)) {
+    return input instanceof Api.InputPeerChat && input.chatId.toString() === chatId.slice(1) ? "exact" : "other";
+  }
+  if (input instanceof Api.InputPeerUser) return input.userId.toString() === chatId ? "exact" : "other";
+  // teleproto answers the account's own number with InputPeerSelf from its cache.
+  if (input instanceof Api.InputPeerSelf) return "exact";
+  if (input instanceof Api.InputPeerChannel && input.channelId.toString() === chatId) return "provisional";
+  if (input instanceof Api.InputPeerChat && input.chatId.toString() === chatId) return "provisional";
+  return "other";
+}
+
+/** Dialogs per getDialogs page; a full first page means the account may have more. */
+const DIALOG_PAGE = 100;
+/**
+ * How deep a numeric ID is looked up after the first page of dialogs missed. The client
+ * forgets peers on every reconnect (the session string keeps no entities), so a chat below
+ * the first 100 dialogs could not be resolved by ID at all. Pages of 100: up to 10 requests.
+ */
+const DIALOG_SCAN_LIMIT = 1000;
+/** The deeper list is read once per client and reused for this long. */
+const DIALOG_INDEX_TTL_MS = 5 * 60_000;
+/** A lookup waits this long for the deeper list; a slower read (flood wait) still finishes for later calls. */
+const DIALOG_SCAN_BUDGET_MS = 15_000;
+/** A read still running after this long is abandoned and the next lookup starts a new one. */
+const DIALOG_READ_MAX_MS = 120_000;
+
+/** One read of the dialog list deeper than the first page. */
+interface DialogRead {
+  client: TelegramClient;
+  startedAt: number;
+  /** Entities read so far, for a lookup that stops waiting before the read ends. */
+  seen: ChatEntity[];
+  state: "running" | "done" | "failed";
+  /** Why a failed read stopped (a flood wait, a network error). */
+  error?: unknown;
+  promise: Promise<void>;
+}
+
+/** A lookup that must stop the call instead of falling back to the raw ID. */
+class ChatLookupError extends Error {}
+
+const CLIENT_CHANGED_ERROR = "The Telegram connection changed while resolving the chat; try again.";
+
+/** Deliberately free of "not found" wording: callers treat only unknown-chat errors as final. */
+const DIALOG_LIST_UNFINISHED =
+  "The account's chat list could not be read in full yet (Telegram is slow or rate-limiting); try again in a minute, or use the @username.";
+
+const cannotFindChatError = (chatId: string) =>
+  new ChatLookupError(
+    `Cannot find chat "${chatId}". Use a numeric ID, @username, or run telegram-search-chats to find it.`,
+  );
 
 /** Route every RPC of this client (teleproto's own high-level methods call invoke too) through withRpcCode. */
 export function withRpcCodes<T extends { invoke: (...args: never[]) => Promise<unknown> }>(client: T): T {
@@ -766,6 +877,12 @@ export class TelegramService {
   private rateLimiter = new RateLimiter();
   private lastTypingAt = new Map<string, number>();
   private entityCache = new Map<string, ChatEntity>();
+  /** Dialog entities read up to DIALOG_SCAN_LIMIT deep, for the client that read them. */
+  private dialogIndex: { client: TelegramClient; builtAt: number; entities: ChatEntity[] } | null = null;
+  /** The current deeper dialog read, shared by parallel lookups on the same client. */
+  private dialogRead: DialogRead | null = null;
+  /** Test seam for DIALOG_SCAN_BUDGET_MS. */
+  private dialogScanBudgetMs = DIALOG_SCAN_BUDGET_MS;
   /** Where an unfinished forum mark-as-read scan stopped, by channel id */
   private forumReadCursors = new Map<string, ForumTopicsCursor>();
   lastError = "";
@@ -890,6 +1007,8 @@ export class TelegramService {
     this.connected = false;
     this.client = null;
     this.entityCache.clear();
+    this.dialogIndex = null;
+    this.dialogRead = null;
     if (!dead) return;
     try {
       await dead.destroy();
@@ -1199,6 +1318,8 @@ export class TelegramService {
         this.client = client;
         this.connected = true;
         this.entityCache.clear();
+        this.dialogIndex = null;
+        this.dialogRead = null;
         if (oldClient) {
           oldClient.destroy().catch(() => {});
         }
@@ -2047,7 +2168,7 @@ export class TelegramService {
 
   async addContact(userId: string, firstName: string, lastName?: string, phone?: string): Promise<void> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.client.getInputEntity(userId);
+    const entity = await this.client.getInputEntity(await this.numericSafe(userId));
     await this.client.invoke(
       new Api.contacts.AddContact({
         id: entity,
@@ -2082,8 +2203,8 @@ export class TelegramService {
     // в GramJS, мимо entityCache и поиска по названию диалога: username мог сменить владельца
     const ref = NUMERIC_ID_RE.test(userId) ? await this.resolveNumericPeer(userId) : userId === "@me" ? "me" : userId;
     const entity = await this.client.getEntity(ref);
-    if (!(entity instanceof Api.User)) return { id: entity.id.toString(), kind: "other", isContact: false };
-    return { id: entity.id.toString(), kind: entity.bot ? "bot" : "user", isContact: Boolean(entity.contact) };
+    if (!(entity instanceof Api.User)) return { id: markedPeerId(entity), kind: "other", isContact: false };
+    return { id: markedPeerId(entity), kind: entity.bot ? "bot" : "user", isContact: Boolean(entity.contact) };
   }
 
   async renameContact(
@@ -2134,13 +2255,13 @@ export class TelegramService {
 
   async blockUser(userId: string): Promise<void> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.client.getInputEntity(userId);
+    const entity = await this.client.getInputEntity(await this.numericSafe(userId));
     await this.client.invoke(new Api.contacts.Block({ id: entity }));
   }
 
   async reportSpam(chatId: string): Promise<void> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.client.getInputEntity(chatId);
+    const peer = await this.client.getInputEntity(await this.numericSafe(chatId));
     await this.client.invoke(new Api.messages.ReportSpam({ peer }));
   }
 
@@ -2574,32 +2695,53 @@ export class TelegramService {
    * Falls back to searching user's dialogs if getEntity() fails.
    */
   async resolveChat(chatId: string): Promise<ChatEntity> {
-    if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
+    const client = this.client;
+    if (!client) throw new Error(NOT_CONNECTED_ERROR);
+
+    // A number is an ID, never a name: one path for every numeric lookup (see resolveNumericPeer).
+    if (NUMERIC_ID_RE.test(chatId)) {
+      const found = await this.resolveNumericPeer(chatId);
+      if (isChatEntity(found)) return found;
+      // Only an input peer is known; callers here need the chat itself. InputPeerSelf carries no
+      // number: it stands for the account's own user, which is the requested number.
+      const self = found instanceof Api.InputPeerSelf;
+      const want = self ? chatId : markedPeerId(found);
+      const isWanted = (x: unknown): x is ChatEntity =>
+        isChatEntity(x) && markedPeerId(x) === want && (!self || (x instanceof Api.User && Boolean(x.self)));
+      let entity: unknown;
+      try {
+        entity = await client.getEntity(found);
+      } catch (e) {
+        if (e instanceof ChatLookupError) throw e;
+        // Telegram did not return it right now: the first page of dialogs may hold it (as on main).
+        const page = await client.getDialogs({ limit: DIALOG_PAGE }).catch(() => []);
+        this.assertSameClient(client);
+        entity = page.map((d) => d.entity).find(isWanted);
+        if (!entity) throw e;
+      }
+      this.assertSameClient(client);
+      if (!isWanted(entity)) throw cannotFindChatError(chatId);
+      // Cached like any resolved chat; for a bare number only a user (a channel stays provisional).
+      if (isMarkedId(chatId) || entity instanceof Api.User) this.entityCache.set(chatId, entity);
+      return entity;
+    }
 
     const cached = this.entityCache.get(chatId);
     if (cached) return cached;
 
-    // First try direct resolve (numeric ID, username, phone)
+    // First try direct resolve (username, phone)
     try {
-      const entity = await this.client.getEntity(chatId);
+      const entity = await client.getEntity(chatId);
+      this.assertSameClient(client);
       this.entityCache.set(chatId, entity);
       return entity;
-    } catch {
+    } catch (e) {
+      if (e instanceof ChatLookupError) throw e;
       // Fall through to dialog search
     }
 
-    const dialogs = await this.client.getDialogs({ limit: 100 });
-
-    // Numeric IDs: GramJS only resolves them from its in-memory cache, which is
-    // empty after a reconnect — match against dialog entities instead (same
-    // rules as resolveNumericPeer).
-    if (NUMERIC_ID_RE.test(chatId)) {
-      const byId = findDialogEntityById(dialogs, chatId);
-      if (byId) {
-        this.entityCache.set(chatId, byId);
-        return byId;
-      }
-    }
+    const dialogs = await client.getDialogs({ limit: DIALOG_PAGE });
+    this.assertSameClient(client);
 
     // Search dialogs by display name
     const query = chatId.toLowerCase();
@@ -2618,71 +2760,285 @@ export class TelegramService {
       return partial[0].entity;
     }
     if (partial.length > 1) {
-      const matches = partial.map((d) => `  ${d.title} (${d.entity?.id?.toString() ?? "?"})`).join("\n");
+      const matches = partial.map((d) => `  ${d.title} (${d.entity ? markedPeerId(d.entity) : "?"})`).join("\n");
       throw new Error(`Multiple chats match "${chatId}". Use the numeric ID instead:\n${matches}`);
     }
 
-    throw new Error(
-      `Cannot find chat "${chatId}". Use a numeric ID, @username, or run telegram-search-chats to find it.`,
-    );
+    throw cannotFindChatError(chatId);
   }
 
   /**
-   * Resolve chatId to a peer string that GramJS methods accept.
-   * Handles display names by searching dialogs.
+   * Resolve chatId to a peer that teleproto methods accept: "me", an @username as is, a numeric
+   * ID through resolveNumericPeer, anything else by display name among the dialogs.
    */
-  private async resolvePeer(chatId: string): Promise<string | ChatEntity> {
+  private async resolvePeer(chatId: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
     // Normalize '@me' — GramJS only intercepts the plain 'me' string as InputPeerSelf
     if (chatId === "@me") return "me";
     // @usernames resolve directly via contacts.ResolveUsername
     if (chatId.startsWith("@")) return chatId;
-    // Bare numeric IDs need an entity with access_hash. GramJS can build an
-    // InputPeer from a raw number only if it's already cached or the account
-    // is a contact / has messaged us — otherwise getInputEntity throws
-    // "Could not find the input entity". A bare positive number is also
-    // ambiguous (GramJS assumes PeerUser, so channel IDs fail outright).
-    // Recover by looking the ID up among dialogs, which yields a full entity
-    // (with access_hash) for both users and channels.
     if (NUMERIC_ID_RE.test(chatId)) return this.resolveNumericPeer(chatId);
     // Everything else — resolve display name via dialogs
     return this.resolveChat(chatId);
   }
 
   /**
-   * Resolve a bare numeric ID to a cached/dialog entity so GramJS can build a
-   * valid InputPeer. Falls back to the raw ID string if no dialog matches —
-   * GramJS may still resolve it (e.g. a contact or a peer it has messaged),
-   * and we must not regress that path.
+   * Resolve a numeric ID to an entity or input peer whose ID it really is (owner decision
+   * 21.12.2026): a marked ID (-100<id>, -<id>) is exactly that chat; a bare number is a user if
+   * one is known, else a channel or group with that number. Sources, each checked against the
+   * ID: teleproto's answer, the account's dialogs (also below the first 100), teleproto's cached
+   * input peer. Never returns the raw number — teleproto would resolve it on its own and may
+   * pick a chat by display name. "Cannot find chat" only when the chat is really unknown; a flood
+   * wait, a network error or an unfinished dialog read is reported as itself.
    */
-  private async resolveNumericPeer(chatId: string): Promise<string | ChatEntity> {
-    if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
+  private async resolveNumericPeer(chatId: string): Promise<ChatEntity | Api.TypeInputPeer> {
+    const client = this.client;
+    if (!client) throw new Error(NOT_CONNECTED_ERROR);
+    const bare = !isMarkedId(chatId);
 
     const cached = this.entityCache.get(chatId);
     if (cached) return cached;
 
-    // Direct resolve first — succeeds when GramJS already knows the peer.
+    // 1. teleproto's own answer. For a bare number a channel or group is only provisional: a user
+    //    with that number wins if one turns up.
+    // The first operational failure (flood wait, network) seen on the way: reported instead of
+    // "Cannot find chat" if nothing is found, since the chat may well exist.
+    let operational: unknown;
+    const noteError = (e: unknown) => {
+      if (e instanceof ChatLookupError) throw e;
+      if (!operational && e && !isUnknownPeerError(e)) operational = e;
+    };
+
+    // 0. What teleproto already holds for exactly this chat, without a request (as a direct
+    //    getInputEntity on main did): a user for a bare number, the chat itself for a marked ID.
+    const markedChannel = /^-100([1-9]\d*)$/.exec(chatId)?.[1];
+    const own = bare
+      ? await this.cachedInputPeer(client, "user", chatId)
+      : markedChannel
+        ? await this.cachedInputPeer(client, "channel", markedChannel)
+        : await this.cachedInputPeer(client, "chat", chatId.slice(1));
+    if (own) return own;
+
+    // 1. teleproto's own lookup, one request like a direct getInputEntity on main (getEntity would
+    //    fetch the chat a second time). Checked by class and number: it can answer by display name.
+    let provisional: Api.TypeInputPeer | undefined;
     try {
-      const entity = await this.client.getEntity(chatId);
-      this.entityCache.set(chatId, entity);
-      return entity;
-    } catch {
-      // Fall through to dialog scan.
+      const input = await client.getInputEntity(chatId);
+      this.assertSameClient(client);
+      const kind = inputPeerKindFor(input, chatId);
+      if (kind === "exact") return input;
+      if (kind === "provisional") provisional = input;
+    } catch (e) {
+      // A flood wait on teleproto's own lookup: going on would only repeat the request later.
+      if (FLOOD_RE.test(e instanceof Error ? e.message : String(e))) throw e;
+      noteError(e);
     }
 
-    // Scan dialogs for a matching entity (see findDialogEntityById).
+    // 2. The account's dialogs (see findDialogByNumericId).
+    let match: ChatEntity | undefined;
     try {
-      const dialogs = await this.client.getDialogs({ limit: 100 });
-      const match = findDialogEntityById(dialogs, chatId);
-      if (match) {
-        this.entityCache.set(chatId, match);
-        return match;
+      match = await this.findDialogByNumericId(chatId, client, () => client.getDialogs({ limit: DIALOG_PAGE }));
+    } catch (e) {
+      // Reading the chat list failed: whatever its wording (OFFSET_PEER_ID_INVALID…), that does
+      // not tell whether this chat exists.
+      noteError(asOperational(e));
+    }
+    this.assertSameClient(client);
+    const found: ChatEntity | Api.TypeInputPeer | undefined = preferUser(match, provisional);
+
+    // 3. For a bare number, a user teleproto now knows (the reads above fill its cache with every
+    //    peer of their responses, not only dialogs) comes before any channel or group.
+    if (bare && !isUserLike(found)) {
+      const user = await this.cachedInputPeer(client, "user", chatId);
+      if (user) return user;
+      // A channel or group for a bare number stands only when the search for a user with that
+      // number completed: after a flood wait or an unfinished read it would be a guess.
+      if (operational) throw operational;
+    }
+    if (found) {
+      // A channel or group for a bare number is not cached: a user with it may become known later.
+      if ((!bare || found instanceof Api.User) && isChatEntity(found)) this.entityCache.set(chatId, found);
+      return found;
+    }
+
+    // 4. teleproto's cached input peer (with access hash) for a chat getEntity could not fetch,
+    //    e.g. a private or left channel. Kept only if it is this very ID.
+    // No request here: every network lookup has been made above, and the dialog reads may have
+    // filled teleproto's cache since step 0.
+    const wanted: Array<["channel" | "chat", string]> = bare
+      ? [
+          ["channel", chatId],
+          ["chat", chatId],
+        ]
+      : markedChannel
+        ? [["channel", markedChannel]]
+        : [["chat", chatId.slice(1)]];
+    for (const [kind, id] of wanted) {
+      const input = await this.cachedInputPeer(client, kind, id);
+      if (input) return input;
+    }
+    if (operational) throw operational;
+    throw cannotFindChatError(chatId);
+  }
+
+  /**
+   * A numeric ID goes through the resolver (checked identity, dialogs, contract for bare
+   * numbers); anything else (username, phone, "me") is passed on to teleproto as before.
+   */
+  private async numericSafe(ref: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
+    return NUMERIC_ID_RE.test(ref) ? this.resolveNumericPeer(ref) : ref;
+  }
+
+  /**
+   * The input peer teleproto already holds for exactly this chat — a user, channel or basic
+   * group with this number — without any request. Its fast cache only under that chat's own key
+   * (teleproto's lookup would also try the other two forms of the number), then, for a user or
+   * channel, its session row. Every answer must be that kind with that number: the session falls
+   * back to display names, and "-100<n>" is also how a channel with another number is marked.
+   */
+  private async cachedInputPeer(
+    client: TelegramClient,
+    kind: "user" | "channel" | "chat",
+    id: string,
+  ): Promise<Api.TypeInputPeer | undefined> {
+    const key = kind === "user" ? id : kind === "channel" ? `-100${id}` : `-${id}`;
+    const isIt = (p: unknown, fromFastCache: boolean): p is Api.TypeInputPeer => {
+      if (kind === "user") {
+        // teleproto caches the account itself as InputPeerSelf.
+        if (p instanceof Api.InputPeerSelf) return fromFastCache;
+        return p instanceof Api.InputPeerUser && p.userId.toString() === id;
       }
+      if (kind === "channel") return p instanceof Api.InputPeerChannel && p.channelId.toString() === id;
+      return p instanceof Api.InputPeerChat && p.chatId.toString() === id;
+    };
+    const cache = (
+      client as unknown as { _entityCache?: { users?: unknown; chats?: unknown; get?(k: string): unknown } }
+    )._entityCache;
+    const map = kind === "user" ? cache?.users : cache?.chats;
+    if (map instanceof Map && map.has(key)) {
+      try {
+        const peer = cache?.get?.(key);
+        if (isIt(peer, true)) return peer;
+      } catch {
+        // Expired between has() and get(): try the session.
+      }
+    }
+    // A basic group needs no access hash, and teleproto's session turns any PeerChat into an
+    // input peer without a row: it proves nothing about the group, so only the cache counts.
+    if (kind === "chat") return undefined;
+    const session = (client as unknown as { session?: { getInputEntity?(k: unknown): unknown } }).session;
+    if (typeof session?.getInputEntity !== "function") return undefined;
+    const peer =
+      kind === "user" ? new Api.PeerUser({ userId: bigInt(id) }) : new Api.PeerChannel({ channelId: bigInt(id) });
+    let found: unknown;
+    try {
+      found = await session.getInputEntity(peer);
     } catch {
-      // Dialog fetch failed — fall back to the raw ID below.
+      found = undefined;
+    }
+    this.assertSameClient(client);
+    return isIt(found, false) ? found : undefined;
+  }
+
+  /** Stop a lookup whose client was replaced meanwhile (reconnect, relogin to another account). */
+  private assertSameClient(client: TelegramClient): void {
+    if (this.client !== client) throw new ChatLookupError(CLIENT_CHANGED_ERROR);
+  }
+
+  /**
+   * Find a numeric ID among the account's dialogs: the fresh deeper list if there is one, else
+   * the first page, then the deeper list when that page was full. A failed first-page fetch
+   * propagates. A failed or unfinished deeper read gives what it read so far; if that holds no
+   * user for the number (and nothing at all for a marked ID), it is reported as an operational
+   * error, not as "no such chat": the chat may sit in the part not read yet.
+   */
+  private async findDialogByNumericId(
+    chatId: string,
+    client: TelegramClient,
+    firstPage: () => Promise<{ entity?: ChatEntity }[]>,
+  ): Promise<ChatEntity | undefined> {
+    const index = this.dialogIndex;
+    const fresh = index?.client === client && Date.now() - index.builtAt < DIALOG_INDEX_TTL_MS;
+    const fromIndex = fresh
+      ? findDialogEntityById(
+          index.entities.map((entity) => ({ entity })),
+          chatId,
+        )
+      : undefined;
+    if (fromIndex && (isMarkedId(chatId) || fromIndex instanceof Api.User)) return fromIndex;
+    // A chat joined after the list was read sits on the first page.
+    const page = await firstPage();
+    this.assertSameClient(client);
+    const onPage = preferUser(findDialogEntityById(page, chatId), fromIndex);
+    // Done when the page found the chat for sure: a marked ID, or a user for a bare number.
+    if (onPage && (isMarkedId(chatId) || onPage instanceof Api.User)) return onPage;
+    // A bare number matched only a channel or group so far: a user with it may sit deeper.
+    if (fresh || page.length < DIALOG_PAGE) return onPage;
+    const { entities, complete, error } = await this.deeperDialogEntities(client);
+    this.assertSameClient(client);
+    const found = preferUser(
+      findDialogEntityById(
+        entities.map((entity) => ({ entity })),
+        chatId,
+      ),
+      onPage,
+    );
+    if (complete || found instanceof Api.User || (found && isMarkedId(chatId))) return found;
+    throw asOperational(error instanceof Error ? error : new Error(DIALOG_LIST_UNFINISHED));
+  }
+
+  /**
+   * The dialog list read once per client (at most DIALOG_SCAN_LIMIT dialogs) and reused for
+   * DIALOG_INDEX_TTL_MS, so a client repeating unknown IDs costs at most one read per window.
+   * A lookup waits at most dialogScanBudgetMs and then gets what was read so far; the read goes
+   * on for later lookups, and one running longer than DIALOG_READ_MAX_MS is replaced. A read
+   * by a replaced client is never stored; a failed read is retried by the next lookup.
+   */
+  private async deeperDialogEntities(
+    client: TelegramClient,
+  ): Promise<{ entities: ChatEntity[]; complete: boolean; error?: unknown }> {
+    const index = this.dialogIndex;
+    if (index?.client === client && Date.now() - index.builtAt < DIALOG_INDEX_TTL_MS) {
+      return { entities: index.entities, complete: true };
     }
 
-    // Last resort: hand the raw ID to GramJS and let it try GetUsers/GetChannels.
-    return chatId;
+    let read = this.dialogRead;
+    const reusable =
+      read?.client === client && read.state === "running" && Date.now() - read.startedAt < DIALOG_READ_MAX_MS;
+    if (!read || !reusable) {
+      const seen: ChatEntity[] = [];
+      const current: DialogRead = { client, startedAt: Date.now(), seen, state: "running", promise: Promise.resolve() };
+      current.promise = (async () => {
+        try {
+          for await (const dialog of client.iterDialogs({ limit: DIALOG_SCAN_LIMIT })) {
+            // Replaced (too slow) or dropped with its client: stop reading for nobody. A truncated
+            // list must not pass for a complete one to lookups still waiting on it.
+            if (this.dialogRead !== current) throw new Error(DIALOG_LIST_UNFINISHED);
+            if (dialog.entity) seen.push(dialog.entity as ChatEntity);
+          }
+          current.state = "done";
+          if (this.client === client && this.dialogRead === current) {
+            this.dialogIndex = { client, builtAt: Date.now(), entities: seen };
+          }
+        } catch (e) {
+          current.state = "failed";
+          current.error = e;
+        }
+      })();
+      this.dialogRead = current;
+      read = current;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.dialogScanBudgetMs);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([read.promise, budget]);
+    } finally {
+      clearTimeout(timer);
+    }
+    return { entities: [...read.seen], complete: read.state === "done", error: read.error };
   }
 
   async getChatInfo(chatId: string): Promise<{
@@ -2701,7 +3057,7 @@ export class TelegramService {
     if (entity instanceof Api.User) {
       const parts = [entity.firstName, entity.lastName].filter(Boolean);
       return {
-        id: entity.id.toString(),
+        id: markedPeerId(entity),
         name: parts.join(" ") || "Unknown",
         type: "private",
         username: entity.username ?? undefined,
@@ -2722,7 +3078,7 @@ export class TelegramService {
         // May fail for some channels — fall back to basic info
       }
       return {
-        id: entity.id.toString(),
+        id: markedPeerId(entity),
         name: entity.title,
         type: entity.megagroup ? "group" : "channel",
         username: entity.username ?? undefined,
@@ -2746,14 +3102,15 @@ export class TelegramService {
         // Fall back to basic info
       }
       return {
-        id: entity.id.toString(),
+        id: markedPeerId(entity),
         name: entity.title,
         type: "group",
         description,
         membersCount,
       };
     }
-    return { id: chatId, name: "Unknown", type: "unknown" };
+    // E.g. a channel or group the account was banned from (ChannelForbidden/ChatForbidden).
+    return { id: entity?.id ? markedPeerId(entity) : chatId, name: "Unknown", type: "unknown" };
   }
 
   /** Extract media info from a message */
@@ -2786,6 +3143,9 @@ export class TelegramService {
     if (!senderId || !this.client) return "unknown";
     try {
       const entity = await this.client.getEntity(senderId);
+      // teleproto may answer an unknown number by display name, or a user's number with a channel
+      // that shares it: only the very sender (same marked ID) counts.
+      if (!entity || markedPeerId(entity) !== senderId.toString()) return senderId.toString();
       if (entity instanceof Api.User) {
         const parts = [entity.firstName, entity.lastName].filter(Boolean);
         const name = parts.join(" ") || "Unknown";
@@ -2868,7 +3228,7 @@ export class TelegramService {
       if (user instanceof Api.User) {
         const parts = [user.firstName, user.lastName].filter(Boolean);
         chats.push({
-          id: user.id.toString(),
+          id: markedPeerId(user),
           name: parts.join(" ") || "Unknown",
           type: "private",
           username: user.username ?? undefined,
@@ -2878,14 +3238,14 @@ export class TelegramService {
     for (const chat of result.chats) {
       if (chat instanceof Api.Chat) {
         chats.push({
-          id: chat.id.toString(),
+          id: markedPeerId(chat),
           name: chat.title,
           type: "group",
           membersCount: chat.participantsCount ?? undefined,
         });
       } else if (chat instanceof Api.Channel) {
         chats.push({
-          id: chat.id.toString(),
+          id: markedPeerId(chat),
           name: chat.title,
           type: chat.megagroup ? "group" : "channel",
           username: chat.username ?? undefined,
@@ -2899,6 +3259,7 @@ export class TelegramService {
       if (chat.type === "private") continue;
       try {
         const entity = await this.client.getEntity(chat.id);
+        if (!entityMatchesNumericId(entity, chat.id)) continue;
         if (entity instanceof Api.Channel) {
           const full = await this.client.invoke(new Api.channels.GetFullChannel({ channel: entity }));
           if (full.fullChat instanceof Api.ChannelFull) {
@@ -2953,15 +3314,15 @@ export class TelegramService {
     if ("chats" in result) {
       for (const chat of result.chats) {
         if (chat instanceof Api.Channel) {
-          chatsMap.set(chat.id.toString(), {
-            id: chat.id.toString(),
+          chatsMap.set(markedPeerId(chat), {
+            id: markedPeerId(chat),
             name: chat.title,
             type: chat.megagroup ? "group" : "channel",
             username: chat.username ?? undefined,
           });
         } else if (chat instanceof Api.Chat) {
-          chatsMap.set(chat.id.toString(), {
-            id: chat.id.toString(),
+          chatsMap.set(markedPeerId(chat), {
+            id: markedPeerId(chat),
             name: chat.title,
             type: "group",
           });
@@ -2972,8 +3333,8 @@ export class TelegramService {
       for (const user of result.users) {
         if (user instanceof Api.User) {
           const parts = [user.firstName, user.lastName].filter(Boolean);
-          chatsMap.set(user.id.toString(), {
-            id: user.id.toString(),
+          chatsMap.set(markedPeerId(user), {
+            id: markedPeerId(user),
             name: parts.join(" ") || "Unknown",
             type: "private",
             username: user.username ?? undefined,
@@ -2986,11 +3347,8 @@ export class TelegramService {
     const messages = rawMessages.filter((m): m is Api.Message => m instanceof Api.Message);
     const results = await Promise.all(
       messages.map(async (m) => {
-        const peerId = m.peerId;
-        let chatId = "";
-        if (peerId instanceof Api.PeerChannel) chatId = peerId.channelId.toString();
-        else if (peerId instanceof Api.PeerChat) chatId = peerId.chatId.toString();
-        else if (peerId instanceof Api.PeerUser) chatId = peerId.userId.toString();
+        // Marked, like the chatsMap keys: a channel and a user can share the bare number
+        const chatId = m.peerId ? markedPeerId(m.peerId) : "";
 
         return {
           id: m.id,
@@ -3138,13 +3496,13 @@ export class TelegramService {
       } catch (e) {
         // Not being in the chat is the answer to "what is my role", not a failure.
         if (rpcCode(e) === "USER_NOT_PARTICIPANT") {
-          return { role: "not a member", chatId: entity.id.toString(), chatName: entity.title ?? "Unknown" };
+          return { role: "not a member", chatId: markedPeerId(entity), chatName: entity.title ?? "Unknown" };
         }
         throw e;
       }
       return {
         role: this.getParticipantRole(result.participant),
-        chatId: entity.id.toString(),
+        chatId: markedPeerId(entity),
         chatName: entity.title ?? "Unknown",
       };
     }
@@ -3152,19 +3510,19 @@ export class TelegramService {
     if (entity instanceof Api.Chat) {
       // Basic group — check if creator
       if (entity.creator) {
-        return { role: "creator", chatId: entity.id.toString(), chatName: entity.title ?? "Unknown" };
+        return { role: "creator", chatId: markedPeerId(entity), chatName: entity.title ?? "Unknown" };
       }
       if (entity.adminRights) {
-        return { role: "admin", chatId: entity.id.toString(), chatName: entity.title ?? "Unknown" };
+        return { role: "admin", chatId: markedPeerId(entity), chatName: entity.title ?? "Unknown" };
       }
-      return { role: "member", chatId: entity.id.toString(), chatName: entity.title ?? "Unknown" };
+      return { role: "member", chatId: markedPeerId(entity), chatName: entity.title ?? "Unknown" };
     }
 
     if (entity instanceof Api.User) {
-      return { role: "user", chatId: entity.id.toString(), chatName: me.username ?? "self" };
+      return { role: "user", chatId: markedPeerId(entity), chatName: me.username ?? "self" };
     }
 
-    return { role: "unknown", chatId: chatId, chatName: "Unknown" };
+    return { role: "unknown", chatId: entity?.id ? markedPeerId(entity) : chatId, chatName: "Unknown" };
   }
 
   private getParticipantUserId(p: Api.TypeChannelParticipant): string {
@@ -3200,10 +3558,10 @@ export class TelegramService {
     businessLocation?: string;
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.client.getEntity(userId);
+    const entity = await this.client.getEntity(await this.numericSafe(userId));
     if (!(entity instanceof Api.User)) throw new Error("Entity is not a user");
 
-    const inputEntity = await this.client.getInputEntity(userId);
+    const inputEntity = await this.client.getInputEntity(entity);
     const fullResult = await this.client.invoke(
       new Api.users.GetFullUser({ id: inputEntity as unknown as Api.TypeInputUser }),
     );
@@ -3255,7 +3613,9 @@ export class TelegramService {
       premium: entity.premium || undefined,
       birthday,
       commonChatsCount: full.commonChatsCount || undefined,
-      personalChannelId: full.personalChannelId ? full.personalChannelId.toString() : undefined,
+      personalChannelId: full.personalChannelId
+        ? markedPeerId(new Api.PeerChannel({ channelId: full.personalChannelId }))
+        : undefined,
       businessWorkHours,
       businessLocation,
     };
@@ -3292,7 +3652,7 @@ export class TelegramService {
     options?: { isBig?: boolean; savePath?: string },
   ): Promise<{ buffer: Buffer; mimeType: string } | { filePath: string } | null> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.client.getEntity(entityId);
+    const entity = await this.client.getEntity(await this.numericSafe(entityId));
 
     const buffer = (await this.client.downloadProfilePhoto(entity, {
       isBig: options?.isBig !== false,
@@ -3545,7 +3905,7 @@ export class TelegramService {
     options?: { multipleChoice?: boolean; quiz?: boolean; correctAnswer?: number },
   ): Promise<number> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.client.getInputEntity(chatId);
+    const peer = await this.client.getInputEntity(await this.numericSafe(chatId));
     const pollAnswers = answers.map(
       (text, i) =>
         new Api.PollAnswer({
@@ -3918,11 +4278,23 @@ export class TelegramService {
       }
       for (const u of list) {
         if (u instanceof Api.UpdatePaidReactionPrivacy) {
-          // Peer: reactions are shown as one of your channels; report its public ID, no access hash.
+          // Peer: reactions are shown as one of your channels; report its marked ID, no access hash.
           if (u.private instanceof Api.PaidReactionPrivacyPeer) {
-            const peer = u.private.peer as { channelId?: unknown; userId?: unknown; chatId?: unknown };
-            const id = peer.channelId ?? peer.userId ?? peer.chatId;
-            return { private: false, ...(id !== undefined && { sendAs: String(id) }) };
+            // Also covers the *FromMessage input peers, which carry the same id fields
+            const { channelId, userId, chatId } = u.private.peer as {
+              channelId?: bigInt.BigInteger;
+              userId?: bigInt.BigInteger;
+              chatId?: bigInt.BigInteger;
+            };
+            const peer =
+              channelId !== undefined
+                ? new Api.PeerChannel({ channelId })
+                : userId !== undefined
+                  ? new Api.PeerUser({ userId })
+                  : chatId !== undefined
+                    ? new Api.PeerChat({ chatId })
+                    : undefined;
+            return { private: false, ...(peer && { sendAs: markedPeerId(peer) }) };
           }
           return { private: u.private instanceof Api.PaidReactionPrivacyAnonymous };
         }
@@ -4084,7 +4456,7 @@ export class TelegramService {
       const chat = (updates as Api.Updates | undefined)?.chats?.[0];
       if (!chat) throw new Error("Failed to join via invite link");
       return {
-        id: chat.id.toString(),
+        id: markedPeerId(chat),
         title: (chat as Api.Channel | Api.Chat).title ?? "Unknown",
         type: chat.className === "Channel" ? "channel" : "group",
       };
@@ -4092,7 +4464,8 @@ export class TelegramService {
 
     // Public channel/group by username
     const username = target.replace(/^@/, "").replace(/^https?:\/\/t\.me\//, "");
-    const entity = await this.client.getEntity(username);
+    // A numeric ID is checked like everywhere else (teleproto could pick a chat by display name).
+    const entity = await this.client.getEntity(await this.numericSafe(username));
 
     if (entity instanceof Api.Chat) {
       throw new Error("Basic groups cannot be joined by username; use an invite link instead.");
@@ -4102,7 +4475,7 @@ export class TelegramService {
       const result = await this.client.invoke(new Api.channels.JoinChannel({ channel: entity }));
       if (result instanceof Api.messages.ChatInviteJoinResultWebView) throw new Error(JOIN_NEEDS_MINI_APP);
       return {
-        id: entity.id.toString(),
+        id: markedPeerId(entity),
         title: entity.title ?? "Unknown",
         type: entity.className === "Channel" ? "channel" : "group",
       };
@@ -4135,7 +4508,7 @@ export class TelegramService {
       const resolved: Array<{ user: string; input: Api.InputUser }> = [];
       for (const [i, u] of users.entries()) {
         try {
-          const entity = await this.client?.getEntity(u);
+          const entity = await this.client?.getEntity(await this.numericSafe(u));
           if (entity instanceof Api.User) {
             resolved.push({
               user: u,
@@ -4173,7 +4546,7 @@ export class TelegramService {
       const chat = (result as Api.Updates).chats?.[0];
       if (!chat) throw new Error("Failed to create supergroup");
 
-      const channelId = chat.id.toString();
+      const channelId = markedPeerId(chat);
 
       // Invite users. The supergroup already exists at this point: an invite error must not
       // become the tool's result, or the user is told "failed" while an empty group sits in
@@ -4274,7 +4647,7 @@ export class TelegramService {
 
     const missingInvitees = missingInviteeIds(result);
     return {
-      id: chat.id.toString(),
+      id: markedPeerId(chat),
       title,
       type: "group",
       ...(missingInvitees.length > 0 && { missingInvitees }),
@@ -4292,7 +4665,7 @@ export class TelegramService {
 
     for (const u of users) {
       try {
-        const user = await this.client.getEntity(u);
+        const user = await this.client.getEntity(await this.numericSafe(u));
         if (!(user instanceof Api.User)) {
           failed.push(u);
           continue;
@@ -4325,7 +4698,7 @@ export class TelegramService {
 
     const entity = await this.resolveChat(chatId);
     requireGroup(entity);
-    const user = await this.client.getEntity(userId);
+    const user = await this.client.getEntity(await this.numericSafe(userId));
     if (!(user instanceof Api.User)) throw new Error("Target is not a user");
     const inputUser = new Api.InputUser({ userId: user.id, accessHash: user.accessHash ?? bigInt.zero });
 
@@ -4354,7 +4727,7 @@ export class TelegramService {
     if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
 
     const entity = await this.resolveChat(chatId);
-    const user = await this.client.getEntity(userId);
+    const user = await this.client.getEntity(await this.numericSafe(userId));
     if (!(user instanceof Api.User)) throw new Error("Target is not a user");
     if (!(entity instanceof Api.Channel)) throw new Error("Ban is only supported for supergroups and channels");
 
@@ -4372,7 +4745,7 @@ export class TelegramService {
     if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
 
     const entity = await this.resolveChat(chatId);
-    const user = await this.client.getEntity(userId);
+    const user = await this.client.getEntity(await this.numericSafe(userId));
     if (!(user instanceof Api.User)) throw new Error("Target is not a user");
     if (!(entity instanceof Api.Channel)) throw new Error("Unban is only supported for supergroups and channels");
 
@@ -4448,7 +4821,7 @@ export class TelegramService {
     const entity = await this.resolveChat(chatId);
     if (!(entity instanceof Api.Channel)) throw new Error("Set admin is only supported for supergroups and channels");
 
-    const user = await this.client.getEntity(userId);
+    const user = await this.client.getEntity(await this.numericSafe(userId));
     if (!(user instanceof Api.User)) throw new Error("Target is not a user");
 
     const inputUser = new Api.InputUser({ userId: user.id, accessHash: user.accessHash ?? bigInt.zero });
@@ -4478,7 +4851,7 @@ export class TelegramService {
     if (!(entity instanceof Api.Channel))
       throw new Error("Remove admin is only supported for supergroups and channels");
 
-    const user = await this.client.getEntity(userId);
+    const user = await this.client.getEntity(await this.numericSafe(userId));
     if (!(user instanceof Api.User)) throw new Error("Target is not a user");
 
     const inputUser = new Api.InputUser({ userId: user.id, accessHash: user.accessHash ?? bigInt.zero });
@@ -4496,7 +4869,7 @@ export class TelegramService {
 
   async unblockUser(userId: string): Promise<void> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.client.getInputEntity(userId);
+    const entity = await this.client.getInputEntity(await this.numericSafe(userId));
     await this.client.invoke(new Api.contacts.Unblock({ id: entity }));
   }
 
@@ -4764,7 +5137,7 @@ export class TelegramService {
       if (!(entity instanceof Api.Channel)) {
         throw new Error("Join request approval is only supported for supergroups and channels, not basic groups");
       }
-      const user = await this.client?.getEntity(userId);
+      const user = await this.client?.getEntity(await this.numericSafe(userId));
       if (!(user instanceof Api.User)) {
         throw new Error("Target is not a user");
       }
@@ -4790,7 +5163,7 @@ export class TelegramService {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
       const peer = await this.resolveChat(chatId);
-      const botEntity = await this.client?.getEntity(bot);
+      const botEntity = await this.client?.getEntity(await this.numericSafe(bot));
       if (!(botEntity instanceof Api.User)) {
         throw new Error(`'${bot}' is not a user/bot`);
       }
@@ -5124,7 +5497,7 @@ export class TelegramService {
         }),
       );
       if (!diff) throw new Error("updates.GetChannelDifference returned nothing");
-      return summarizeChannelDifference(diff, entity.id.toString(), cursor.pts);
+      return summarizeChannelDifference(diff, markedPeerId(entity), cursor.pts);
     }, `getChannelUpdates ${chatId}`);
   }
 
@@ -5542,7 +5915,7 @@ export class TelegramService {
         const key = folderPeerKey(p);
         return key === selfId ? "me" : key;
       };
-      // Bare ID as other tools print it (users: 123, channels: 123 for -100123, basic groups: 123 for -123)
+      // Bare ID as tools printed it before marked IDs (users: 123, channels: 123 for -100123, basic groups: 123 for -123)
       const rawId = (p: Api.TypeInputPeer) =>
         p instanceof Api.InputPeerUser
           ? p.userId.toString()
@@ -5785,7 +6158,7 @@ export class TelegramService {
       const users: Api.InputUser[] = [];
       const invalid: string[] = [];
       for (const u of disallowUsers) {
-        const inputEntity = await this.client.getInputEntity(u);
+        const inputEntity = await this.client.getInputEntity(await this.numericSafe(u));
         if (inputEntity instanceof Api.InputPeerUser) {
           users.push(new Api.InputUser({ userId: inputEntity.userId, accessHash: inputEntity.accessHash }));
         } else {
@@ -5803,7 +6176,7 @@ export class TelegramService {
       const users: Api.InputUser[] = [];
       const invalid: string[] = [];
       for (const u of allowUsers) {
-        const inputEntity = await this.client.getInputEntity(u);
+        const inputEntity = await this.client.getInputEntity(await this.numericSafe(u));
         if (inputEntity instanceof Api.InputPeerUser) {
           users.push(new Api.InputUser({ userId: inputEntity.userId, accessHash: inputEntity.accessHash }));
         } else {
@@ -6022,7 +6395,7 @@ export class TelegramService {
       }
       const chatMap = new Map<string, Api.Chat | Api.Channel>();
       for (const c of chats) {
-        if (c instanceof Api.Chat || c instanceof Api.Channel) chatMap.set(c.id.toString(), c);
+        if (c instanceof Api.Chat || c instanceof Api.Channel) chatMap.set(markedPeerId(c), c);
       }
 
       const resolvePeerTitle = (peer: Api.TypePeer): { id: string; title: string } => {
@@ -6039,18 +6412,12 @@ export class TelegramService {
           return { id: peer.userId.toString(), title: peer.userId.toString() };
         }
         if (peer instanceof Api.PeerChat) {
-          const chat = chatMap.get(peer.chatId.toString());
-          return {
-            id: peer.chatId.toString(),
-            title: chat?.title ?? peer.chatId.toString(),
-          };
+          const chat = chatMap.get(markedPeerId(peer));
+          return { id: markedPeerId(peer), title: chat?.title ?? markedPeerId(peer) };
         }
         if (peer instanceof Api.PeerChannel) {
-          const channel = chatMap.get(peer.channelId.toString());
-          return {
-            id: peer.channelId.toString(),
-            title: channel?.title ?? peer.channelId.toString(),
-          };
+          const channel = chatMap.get(markedPeerId(peer));
+          return { id: markedPeerId(peer), title: channel?.title ?? markedPeerId(peer) };
         }
         return { id: "unknown", title: "unknown" };
       };
@@ -6098,7 +6465,7 @@ export class TelegramService {
       }
       const chatMap = new Map<string, Api.Chat | Api.Channel>();
       for (const c of result.chats) {
-        if (c instanceof Api.Chat || c instanceof Api.Channel) chatMap.set(c.id.toString(), c);
+        if (c instanceof Api.Chat || c instanceof Api.Channel) chatMap.set(markedPeerId(c), c);
       }
 
       const resolvePeerTitle = (peer: Api.TypePeer): { id: string; title: string } => {
@@ -6115,12 +6482,12 @@ export class TelegramService {
           return { id: peer.userId.toString(), title: peer.userId.toString() };
         }
         if (peer instanceof Api.PeerChat) {
-          const chat = chatMap.get(peer.chatId.toString());
-          return { id: peer.chatId.toString(), title: chat?.title ?? peer.chatId.toString() };
+          const chat = chatMap.get(markedPeerId(peer));
+          return { id: markedPeerId(peer), title: chat?.title ?? markedPeerId(peer) };
         }
         if (peer instanceof Api.PeerChannel) {
-          const channel = chatMap.get(peer.channelId.toString());
-          return { id: peer.channelId.toString(), title: channel?.title ?? peer.channelId.toString() };
+          const channel = chatMap.get(markedPeerId(peer));
+          return { id: markedPeerId(peer), title: channel?.title ?? markedPeerId(peer) };
         }
         return { id: "unknown", title: "unknown" };
       };
@@ -6407,7 +6774,7 @@ export class TelegramService {
           await client.invoke(new Api.account.UpdatePersonalChannel({ channel: new Api.InputChannelEmpty() }));
           return null;
         }
-        const entity = await client.getInputEntity(opts.channelId ?? "");
+        const entity = await client.getInputEntity(await this.numericSafe(opts.channelId ?? ""));
         if (!(entity instanceof Api.InputPeerChannel)) {
           throw new Error(`Not a channel: ${opts.channelId}`);
         }
@@ -6546,7 +6913,7 @@ export class TelegramService {
     const client = this.client;
     const result: Api.InputUser[] = [];
     for (const id of ids) {
-      const entity = await client.getInputEntity(id);
+      const entity = await client.getInputEntity(await this.numericSafe(id));
       if (entity instanceof Api.InputPeerUser) {
         result.push(new Api.InputUser({ userId: entity.userId, accessHash: entity.accessHash }));
       } else {

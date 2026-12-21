@@ -105,7 +105,7 @@ describe("summarizeStarsSubscription", () => {
     });
     const out = summarizeStarsSubscription(sub);
     assert.strictEqual(out.id, "sub-1");
-    assert.deepStrictEqual(out.peer, { kind: "channel", id: "100" });
+    assert.deepStrictEqual(out.peer, { kind: "channel", id: "-100100" });
     assert.strictEqual(out.untilDate, 1720000000);
     assert.deepStrictEqual(out.pricing, { period: 2592000, amount: "150" });
     assert.strictEqual(out.canceled, true);

@@ -233,12 +233,12 @@ describe("extractPeerId", () => {
 
   it("extracts chatId for PeerChat", () => {
     const peer = new Api.PeerChat({ chatId: bigInt(456) });
-    assert.strictEqual(extractPeerId(peer), "456");
+    assert.strictEqual(extractPeerId(peer), "-456");
   });
 
   it("extracts channelId for PeerChannel", () => {
     const peer = new Api.PeerChannel({ channelId: bigInt(789) });
-    assert.strictEqual(extractPeerId(peer), "789");
+    assert.strictEqual(extractPeerId(peer), "-100789");
   });
 });
 
@@ -809,7 +809,7 @@ describe("TelegramService.getPaidReactionPrivacy", () => {
     });
     const updates = new Api.Updates({ updates: [update], users: [], chats: [], date: 0, seq: 0 });
     const service = makeService([], () => updates);
-    assert.deepStrictEqual(await service.getPaidReactionPrivacy(), { private: false, sendAs: "555" });
+    assert.deepStrictEqual(await service.getPaidReactionPrivacy(), { private: false, sendAs: "-100555" });
     // The published tool text keeps its "show name" wording and adds the peer.
     const { registerReactionTools } = await import("../tools/reactions.js");
     const handlers = new Map<string, () => Promise<{ content: { text: string }[] }>>();
@@ -821,7 +821,7 @@ describe("TelegramService.getPaidReactionPrivacy", () => {
       Object.assign(service, { isConnected: () => true, ensureConnected: async () => true }) as never,
     );
     const res = await handlers.get("telegram-get-paid-reaction-privacy")?.();
-    assert.strictEqual(res?.content[0].text, "Default paid reaction privacy: show name (as peer 555)");
+    assert.strictEqual(res?.content[0].text, "Default paid reaction privacy: show name (as peer -100555)");
   });
 
   it("returns private=false when no UpdatePaidReactionPrivacy in updates", async () => {

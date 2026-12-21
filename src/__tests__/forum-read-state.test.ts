@@ -2,6 +2,7 @@ import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
 import { Api } from "teleproto/tl/index.js";
+import { getInputPeer } from "teleproto/Utils.js";
 import { TelegramService } from "../telegram-client.js";
 
 interface Internals {
@@ -79,6 +80,7 @@ function makeService(opts: {
   const internals = service as unknown as Internals;
   internals.client = {
     getEntity: async () => opts.entity,
+    getInputEntity: async () => getInputPeer(opts.entity),
     getDialogs: async () => opts.dialogs ?? [],
     markAsRead: async () => {
       calls.push({ kind: "readHistory" });
@@ -206,7 +208,8 @@ describe("forum topic cursor", () => {
 describe("getUnreadDialogs in forums", () => {
   function dialog(entity: Api.Channel, unreadCount: number) {
     return {
-      id: bigInt(-1000000000000 - entity.id.toJSNumber()),
+      // teleproto's Dialog.id: getPeerId marks a channel as the string "-100" + id
+      id: bigInt(`-100${entity.id.toString()}`),
       title: entity.title,
       entity,
       unreadCount,

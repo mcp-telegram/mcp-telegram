@@ -77,13 +77,13 @@ describe("summarizePeer", () => {
   it("PeerChat", () => {
     const p = summarizePeer(new Api.PeerChat({ chatId: BigInt("456") }));
     assert.strictEqual(p.type, "chat");
-    assert.strictEqual(p.id, "456");
+    assert.strictEqual(p.id, "-456");
   });
 
   it("PeerChannel", () => {
     const p = summarizePeer(new Api.PeerChannel({ channelId: BigInt("789") }));
     assert.strictEqual(p.type, "channel");
-    assert.strictEqual(p.id, "789");
+    assert.strictEqual(p.id, "-100789");
   });
 });
 

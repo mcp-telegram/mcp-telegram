@@ -3030,8 +3030,9 @@ export class TelegramService {
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const budget = new Promise<void>((resolve) => {
+      // Not unref'd: a lookup waiting only on this timer must keep the process alive (it is
+      // cleared in finally as soon as the read settles).
       timer = setTimeout(resolve, this.dialogScanBudgetMs);
-      timer.unref?.();
     });
     try {
       await Promise.race([read.promise, budget]);

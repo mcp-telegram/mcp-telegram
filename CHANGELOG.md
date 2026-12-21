@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.49.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.49.0...v1.49.1) (2026-12-21)
+
+
+### Fixed
+
+* **deps:** refresh MCP SDK, TypeScript and dev tooling ([#158](https://github.com/mcp-telegram/mcp-telegram/issues/158)) ([4cc31e8](https://github.com/mcp-telegram/mcp-telegram/commit/4cc31e86b5af03fc1349d11ab086b9a6c977f02a))
+
 ## [1.49.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.3...v1.49.0) (2026-12-10)
 
 

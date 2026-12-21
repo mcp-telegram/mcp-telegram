@@ -55,7 +55,7 @@ chmod +x mcp-telegram mcp-telegram-login
 
 ## npx (альтернатива)
 
-Если у вас уже есть Node.js 18+, можно использовать npx:
+Если у вас уже есть Node.js 22+, можно использовать npx:
 
 ```bash
 npx @overpod/mcp-telegram login   # вход

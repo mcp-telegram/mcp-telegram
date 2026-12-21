@@ -51,7 +51,7 @@ TELEGRAM_API_ID=YOUR_ID TELEGRAM_API_HASH=YOUR_HASH npx @overpod/mcp-telegram lo
 **Чеклист:**
 1. Перезапустили MCP-клиент после добавления конфига?
 2. JSON конфиг валидный? (частая ошибка: лишняя запятая)
-3. Установлен Node.js 18+? (`node --version`)
+3. Установлен Node.js 22+? (`node --version`)
 4. Попробуйте запустить вручную и проверить ошибки
 
 ## npx использует старую версию

@@ -2,7 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/@overpod/mcp-telegram)](https://www.npmjs.com/package/@overpod/mcp-telegram)
 [![npm downloads](https://img.shields.io/npm/dm/@overpod/mcp-telegram)](https://www.npmjs.com/package/@overpod/mcp-telegram)
-[![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933.svg?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-blue.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-1.29-green.svg)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -53,7 +53,7 @@ Try a search on your own notes, replacing “Lighthouse” with your project nam
 
 These requirements apply to the local Node.js setup below.
 
-- **Node.js** 18 or later
+- **Node.js** 22 or later
 - **Telegram API credentials** -- `API_ID` and `API_HASH` from [my.telegram.org](https://my.telegram.org)
 
 ## Quick Start
@@ -464,7 +464,7 @@ src/
 ## Tech Stack
 
 - **[TypeScript](https://www.typescriptlang.org/)** -- ES2022, ESM modules
-- **[GramJS](https://github.com/nicedoc/gramjs)** (`telegram`) -- Telegram MTProto client
+- **[GramJS](https://github.com/gram-js/gramjs)** (`telegram`) -- Telegram MTProto client
 - **[@modelcontextprotocol/sdk](https://modelcontextprotocol.io/)** -- MCP server framework
 - **[Zod](https://zod.dev/)** -- Runtime schema validation for tool parameters
 - **[Biome](https://biomejs.dev/)** -- Linter and formatter

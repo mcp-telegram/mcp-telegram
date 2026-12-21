@@ -55,7 +55,7 @@ chmod +x mcp-telegram mcp-telegram-login
 
 ## npx (Alternative)
 
-If you already have Node.js 18+, you can use npx — no install needed:
+If you already have Node.js 22+, you can use npx — no install needed:
 
 ```bash
 npx @overpod/mcp-telegram login   # login

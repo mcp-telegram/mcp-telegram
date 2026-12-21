@@ -51,7 +51,7 @@ TELEGRAM_API_ID=YOUR_ID TELEGRAM_API_HASH=YOUR_HASH npx @overpod/mcp-telegram lo
 **检查清单：**
 1. 添加配置后重启了 MCP 客户端？
 2. JSON 配置有效？（常见错误：多余的逗号）
-3. 安装了 Node.js 18+？（`node --version`）
+3. 安装了 Node.js 22+？（`node --version`）
 4. 尝试手动运行检查错误
 
 ## npx 使用旧版本

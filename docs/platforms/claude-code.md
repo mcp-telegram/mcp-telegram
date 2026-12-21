@@ -13,7 +13,7 @@ That's it! The `-s user` flag makes it available across all your projects. No No
 
 ## Setup with npx (Alternative)
 
-If you have Node.js 18+:
+If you have Node.js 22+:
 
 ```bash
 claude mcp add telegram -s user \

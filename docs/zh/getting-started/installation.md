@@ -55,7 +55,7 @@ chmod +x mcp-telegram mcp-telegram-login
 
 ## npx（替代方案）
 
-如果已安装 Node.js 18+，可以使用 npx：
+如果已安装 Node.js 22+，可以使用 npx：
 
 ```bash
 npx @overpod/mcp-telegram login   # 登录

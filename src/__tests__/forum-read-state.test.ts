@@ -90,7 +90,7 @@ function makeService(opts: {
           kind: "getTopics",
           detail: { offsetTopic: req.offsetTopic, offsetId: req.offsetId, offsetDate: req.offsetDate },
         });
-        if (opts.topicsError) throw new Error(opts.topicsError);
+        if (opts.topicsError) throw Object.assign(new Error(opts.topicsError), { errorMessage: opts.topicsError });
         if (opts.topicList) {
           const { topics, pageLimit } = opts.topicList;
           const from = req.offsetTopic ? topics.findIndex((t) => t.id === req.offsetTopic) + 1 : 0;
@@ -250,6 +250,22 @@ describe("getUnreadDialogs in forums", () => {
     const { service } = makeService({ entity: forum, dialogs: [dialog(forum, 0)], topicsError: "CHANNEL_PRIVATE" });
 
     assert.deepStrictEqual(await service.getUnreadDialogs(5), []);
+  });
+
+  it("keeps the chat counter of a forum Telegram returns no topics for", async () => {
+    // getForumTopics answers [] on CHANNEL_FORUM_MISSING; that must not hide unread messages (review r1).
+    const forum = makeChannel(1, true);
+    const { service } = makeService({
+      entity: forum,
+      dialogs: [dialog(forum, 5)],
+      topicsError: "CHANNEL_FORUM_MISSING",
+    });
+
+    const unread = await service.getUnreadDialogs(5);
+
+    assert.strictEqual(unread.length, 1);
+    assert.strictEqual(unread[0].unreadCount, 5);
+    assert.strictEqual(unread[0].forum, true);
   });
 });
 

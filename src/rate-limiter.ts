@@ -176,6 +176,9 @@ export function extractFloodWaitSeconds(error: unknown, errorMessage: string): n
 }
 
 function isNetworkError(msg: string): boolean {
+  // A bot that did not answer a button press in time is not a network fault, and retrying
+  // would press the button again.
+  if (/BOT_RESPONSE_TIMEOUT/.test(msg)) return false;
   return /TIMEOUT|ETIMEDOUT|ECONNREFUSED|ENETUNREACH|ENOTFOUND|EHOSTUNREACH|network|timed out/i.test(msg);
 }
 

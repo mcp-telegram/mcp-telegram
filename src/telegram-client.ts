@@ -536,6 +536,35 @@ function folderPeerKey(peer: Api.TypeInputPeer): string | undefined {
 }
 
 const NUMERIC_ID_RE = /^-?\d+$/;
+
+/** Outcome of joinChat: chat details only when the account actually joined now. */
+export type JoinChatResult =
+  | { status: "joined"; id: string; title: string; type: string }
+  | { status: "requested" }
+  | { status: "already_member" };
+
+/** Tool text for a joinChat outcome; shared by the stdio and hosted tool handlers. */
+export function joinChatText(result: JoinChatResult, target: string): string {
+  if (result.status === "requested") {
+    return `Join request sent for ${target}. An admin has to approve it before the chat becomes available.`;
+  }
+  if (result.status === "already_member") return `Already a member of ${target}.`;
+  return `Joined ${result.type}: ${result.title} (ID: ${result.id})`;
+}
+
+/** Tool text when list-topics finds none; a chat without Topics is the usual reason. */
+export const NO_TOPICS_TEXT =
+  "No forum topics: this chat does not have Topics enabled or has none. Read its messages with telegram-read-messages.";
+
+/** Tool text when a bot did not answer a button press in time. */
+export const BOT_RESPONSE_TIMEOUT_TEXT =
+  "The button press was sent, but the bot did not answer in time (BOT_RESPONSE_TIMEOUT), so it is unknown whether it was handled. Check the chat with telegram-read-messages before pressing again.";
+
+/** Telegram's RPC error code of an error, if any. */
+function rpcCode(e: unknown): string | undefined {
+  const code = (e as { errorMessage?: unknown })?.errorMessage;
+  return typeof code === "string" ? code : undefined;
+}
 /** Errors that mean the referenced chat does not exist or is not known to this account. */
 const UNKNOWN_PEER_RE =
   /Could not find|Cannot find|No user has|not found|USERNAME_NOT_OCCUPIED|USERNAME_INVALID|PEER_ID_INVALID|CHANNEL_INVALID|CHAT_ID_INVALID/i;
@@ -1956,6 +1985,8 @@ export class TelegramService {
         if (isForum) {
           try {
             const forumTopics = await this.getForumTopics(d.id?.toString() ?? "");
+            // Forum flag set but Telegram returned no topics (CHANNEL_FORUM_MISSING): fall back to the chat counter.
+            if (forumTopics.length === 0) return d.unreadCount > 0 ? { ...base, forum: true } : null;
             const unreadTopics = forumTopics
               .filter((t) => t.unreadCount > 0)
               .map((t) => ({ id: t.id, title: t.title, unreadCount: t.unreadCount }));
@@ -3099,9 +3130,18 @@ export class TelegramService {
       // (GramJS types both as TypeEntityLike) but fails at request-serialization time with
       // "Cannot cast InputUserSelf to any kind of InputPeer", which made this tool fail 100%
       // of its production calls. InputPeerSelf is the correct self reference here.
-      const result = await this.client.invoke(
-        new Api.channels.GetParticipant({ channel: entity, participant: new Api.InputPeerSelf() }),
-      );
+      let result: Api.channels.ChannelParticipant;
+      try {
+        result = await this.client.invoke(
+          new Api.channels.GetParticipant({ channel: entity, participant: new Api.InputPeerSelf() }),
+        );
+      } catch (e) {
+        // Not being in the chat is the answer to "what is my role", not a failure.
+        if (rpcCode(e) === "USER_NOT_PARTICIPANT") {
+          return { role: "not a member", chatId: entity.id.toString(), chatName: entity.title ?? "Unknown" };
+        }
+        throw e;
+      }
       return {
         role: this.getParticipantRole(result.participant),
         chatId: entity.id.toString(),
@@ -3907,16 +3947,25 @@ export class TelegramService {
   > {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const entity = await this.resolveChat(chatId);
+    // A basic group cannot have Topics: no topics, not an error.
+    if (entity instanceof Api.Chat) return [];
     if (!(entity instanceof Api.Channel)) throw new Error("Forum topics are only available in supergroups");
-    const result = await this.client.invoke(
-      new Api.messages.GetForumTopics({
-        peer: entity,
-        limit,
-        offsetTopic: 0,
-        offsetDate: 0,
-        offsetId: 0,
-      }),
-    );
+    let result: Api.messages.ForumTopics;
+    try {
+      result = await this.client.invoke(
+        new Api.messages.GetForumTopics({
+          peer: entity,
+          limit,
+          offsetTopic: 0,
+          offsetDate: 0,
+          offsetId: 0,
+        }),
+      );
+    } catch (e) {
+      // A supergroup without Topics simply has none.
+      if (rpcCode(e) === "CHANNEL_FORUM_MISSING") return [];
+      throw e;
+    }
     const topics: Array<{
       id: number;
       title: string;
@@ -4006,7 +4055,23 @@ export class TelegramService {
 
   // ─── Chat membership & management ──────────────────────────────────────────
 
-  async joinChat(target: string): Promise<{ id: string; title: string; type: string }> {
+  /**
+   * Join a group or channel. A join request awaiting admin approval and an existing membership
+   * are outcomes, not failures: Telegram reports them as INVITE_REQUEST_SENT and
+   * USER_ALREADY_PARTICIPANT errors, which are returned here as `status`.
+   */
+  async joinChat(target: string): Promise<JoinChatResult> {
+    try {
+      return { status: "joined", ...(await this.joinChatOrThrow(target)) };
+    } catch (e) {
+      const code = rpcCode(e);
+      if (code === "INVITE_REQUEST_SENT") return { status: "requested" };
+      if (code === "USER_ALREADY_PARTICIPANT") return { status: "already_member" };
+      throw e;
+    }
+  }
+
+  private async joinChatOrThrow(target: string): Promise<{ id: string; title: string; type: string }> {
     if (!this.client) throw new Error(NOT_CONNECTED_ERROR);
 
     // Extract invite hash from various link formats
@@ -4810,6 +4875,8 @@ export class TelegramService {
     message?: string;
     url?: string;
     cacheTime: number;
+    /** The bot did not answer within Telegram's limit (BOT_RESPONSE_TIMEOUT); the press was sent, its handling is unknown. */
+    timedOut?: boolean;
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
@@ -4852,13 +4919,20 @@ export class TelegramService {
         throw new Error("Either buttonIndex or data must be provided");
       }
 
-      const answer = await this.client?.invoke(
-        new Api.messages.GetBotCallbackAnswer({
-          peer: entity,
-          msgId: messageId,
-          data,
-        }),
-      );
+      let answer: Api.messages.BotCallbackAnswer | undefined;
+      try {
+        answer = await this.client?.invoke(
+          new Api.messages.GetBotCallbackAnswer({
+            peer: entity,
+            msgId: messageId,
+            data,
+          }),
+        );
+      } catch (e) {
+        // The press was sent; whether the bot handled it is unknown. Never press again here.
+        if (rpcCode(e) === "BOT_RESPONSE_TIMEOUT") return { timedOut: true, cacheTime: 0 };
+        throw e;
+      }
       if (!answer) throw new Error("No callback answer returned");
       return {
         alert: answer.alert,

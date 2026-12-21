@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.51.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.50.1...v1.51.0) (2026-12-21)
+
+
+### Added
+
+* **ids:** print channels and groups as marked IDs, find numeric IDs beyond the first 100 dialogs ([#165](https://github.com/mcp-telegram/mcp-telegram/issues/165)) ([0779826](https://github.com/mcp-telegram/mcp-telegram/commit/077982636161b42f4d60c9025df89a6621f63c61))
+
 ## [1.50.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.50.0...v1.50.1) (2026-12-21)
 
 

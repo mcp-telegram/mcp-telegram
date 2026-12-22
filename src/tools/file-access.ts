@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { open, realpath, stat, unlink } from "node:fs/promises";
+import { type FileHandle, open, realpath, stat, unlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, sep } from "node:path";
 import { isSafeAbsolutePath } from "./shared.js";
@@ -183,6 +183,12 @@ export async function checkReadablePath(path: string, credentialFiles: string[])
  * if the download fails. Existing files (credential files included) are never touched.
  */
 export async function prepareWritablePath(path: string, _credentialFiles: string[]): Promise<string> {
+  const reserved = await openWritableFile(path);
+  await reserved.handle.close();
+  return reserved.path;
+}
+
+export async function openWritableFile(path: string): Promise<{ path: string; handle: FileHandle }> {
   if (!isSafeAbsolutePath(path)) throw new Error(`Not an absolute local file path: ${path}`);
   const name = basename(path);
   if (!name || name.startsWith(".")) throw new Error(`Refusing to write ${path}: hidden file names are not allowed`);
@@ -205,9 +211,7 @@ export async function prepareWritablePath(path: string, _credentialFiles: string
   for (let n = 0; n < 100; n++) {
     const candidate = n === 0 ? first : join(dir, `${stem} (${n})${ext}`);
     try {
-      const handle = await open(candidate, "wx", 0o600);
-      await handle.close();
-      return candidate;
+      return { path: candidate, handle: await open(candidate, "wx", 0o600) };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     }

@@ -6,6 +6,7 @@ import { registerBoostTools } from "./boosts.js";
 import { registerBusinessTools } from "./business.js";
 import { registerChatTools } from "./chats.js";
 import { registerContactTools } from "./contacts.js";
+import { registerExportTools } from "./export.js";
 import { registerExtraTools } from "./extras.js";
 import { registerFactCheckTools } from "./fact-check.js";
 import { registerFolderTools } from "./folders.js";
@@ -24,6 +25,7 @@ import { registerTranscribeTools } from "./transcribe.js";
 export function registerTools(server: McpServer, telegram: TelegramService) {
   registerAuthTools(server, telegram);
   registerMessageTools(server, telegram);
+  registerExportTools(server, telegram);
   registerChatTools(server, telegram);
   registerMediaTools(server, telegram);
   registerSendMediaTools(server, telegram);

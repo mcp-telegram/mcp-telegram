@@ -17,7 +17,7 @@ import { cleanupIpcEndpoint, makeIpcEndpoint } from "./ipc-endpoint.helper.js";
 
 type McpServerInternal = Parameters<typeof handleClient>[1];
 type TelegramServiceLike = Parameters<typeof handleClient>[2];
-type ToolFn = (args: Record<string, unknown>) => Promise<unknown>;
+type ToolFn = (args: Record<string, unknown>, extra: { signal: AbortSignal }) => Promise<unknown>;
 
 // Platform-appropriate endpoint — a filesystem path is rejected by listen() on win32.
 const SOCK = makeIpcEndpoint("mcp-tool-timeout");
@@ -52,6 +52,14 @@ before(async () => {
   const mcp = makeMockServer({
     // Simulates a call issued on a dead client: the promise never settles.
     "telegram-hangs": never,
+    // Watches the signal, like telegram-export-chat, and answers before the ceiling.
+    "telegram-watches-signal": (_args, { signal }) =>
+      new Promise((resolve) => {
+        const late = signal.aborted;
+        const stop = () => resolve({ late, stopped: signal.reason.name });
+        if (late) stop();
+        else signal.addEventListener("abort", stop);
+      }),
     "telegram-fast": async () => ({ content: [{ type: "text", text: "ok" }] }),
   });
 
@@ -111,6 +119,21 @@ describe("per-call timeout in the master", () => {
     spy.reasons.length = 0;
     await roundtrip([req("2", "telegram-hangs")], 1);
     assert.deepStrictEqual(spy.reasons, ["tool call timed out: telegram-hangs"]);
+  });
+
+  it("lets a tool that watches the signal answer first and keeps the connection", async () => {
+    spy.reasons.length = 0;
+    const start = performance.now();
+    const [res] = await roundtrip([req("s", "telegram-watches-signal")], 1);
+    assert.ok(performance.now() - start > TIMEOUT_MS / 2, "the signal must not cut the call short");
+    assert.strictEqual(res.error, undefined);
+    assert.deepStrictEqual(res.result, { late: false, stopped: "TimeoutError" });
+    assert.deepStrictEqual(spy.reasons, []);
+  });
+
+  it("counts the time a request spent in a queue, as its caller does", async () => {
+    const queued = await roundtrip([req("q1", "telegram-hangs"), req("q2", "telegram-watches-signal")], 2);
+    assert.deepStrictEqual(queued[1].result, { late: true, stopped: "TimeoutError" });
   });
 
   it("a normal tool is unaffected and reports no error", async () => {

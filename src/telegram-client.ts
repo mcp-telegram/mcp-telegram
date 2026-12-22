@@ -13,6 +13,12 @@ import { computeCheck } from "teleproto/Password.js";
 import { StringSession } from "teleproto/sessions/index.js";
 import { Api } from "teleproto/tl/index.js";
 import { getInputUser, getPeerId } from "teleproto/Utils.js";
+import {
+  EXPORT_BATCH_SIZE,
+  type ExportMessageRecord,
+  throwIfExportCancelled,
+  untilExportCancelled,
+} from "./export-format.js";
 import { secureSessionDir } from "./lock.js";
 import {
   describeMessageMedia,
@@ -788,7 +794,7 @@ interface DialogRead {
 /** A lookup that must stop the call instead of falling back to the raw ID. */
 class ChatLookupError extends Error {}
 
-const CLIENT_CHANGED_ERROR = "The Telegram connection changed while resolving the chat; try again.";
+const CLIENT_CHANGED_ERROR = "The Telegram connection changed during the call; try again.";
 
 /** Deliberately free of "not found" wording: callers treat only unknown-chat errors as final. */
 const DIALOG_LIST_UNFINISHED =
@@ -3330,6 +3336,149 @@ export class TelegramService {
       return senderId.toString();
     } catch {
       return senderId.toString();
+    }
+  }
+
+  /**
+   * Yield read-only history one page at a time, newest first. An aborted `signal` ends it at once.
+   * Bound to the account connected at the moment of this call, not of the first read.
+   */
+  iterateChatHistory(
+    chatId: string,
+    options: { from?: number; to?: number; limit: number; signal?: AbortSignal },
+  ): AsyncGenerator<ExportMessageRecord[], void, undefined> {
+    return this.readChatHistory(this.client, chatId, options);
+  }
+
+  private async *readChatHistory(
+    client: TelegramClient | null,
+    chatId: string,
+    options: { from?: number; to?: number; limit: number; signal?: AbortSignal },
+  ): AsyncGenerator<ExportMessageRecord[], void, undefined> {
+    if (!client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    const { signal } = options;
+    throwIfExportCancelled(signal);
+    this.assertSameClient(client);
+    const peer = await untilExportCancelled(
+      this.resolvePeer(chatId).then((resolved) => {
+        throwIfExportCancelled(signal);
+        this.assertSameClient(client);
+        return client.getInputEntity(resolved);
+      }),
+      signal,
+    );
+    this.assertSameClient(client);
+    if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
+
+    const senderCache = new Map<string, string>();
+    const userName = (user: Api.User) => {
+      const name = [user.firstName, user.lastName].filter(Boolean).join(" ") || "Unknown";
+      return user.username ? `${name} (@${user.username})` : name;
+    };
+    const hydrateSenderCache = (users: Api.TypeUser[], chats: Api.TypeChat[]) => {
+      for (const user of users) {
+        if (!(user instanceof Api.User)) continue;
+        const name = userName(user);
+        senderCache.set(`user:${user.id}`, name);
+        if (user.self) senderCache.set("self", name);
+      }
+      for (const chat of chats) {
+        if (chat instanceof Api.Channel) senderCache.set(`channel:${chat.id}`, chat.title ?? "Channel");
+        if (chat instanceof Api.Chat) senderCache.set(`chat:${chat.id}`, chat.title ?? "Group");
+      }
+    };
+    const resolveCachedSender = async (message: Api.Message): Promise<string> => {
+      // Raw GetHistory results do not initialize senderId. DMs can also omit fromId.
+      const source = message.fromId ?? message.peerId;
+      if (!message.fromId && source instanceof Api.PeerUser && message.out) {
+        const cached = senderCache.get("self");
+        if (cached !== undefined) return cached;
+        const self = await client.getMe().catch(() => undefined);
+        const name = self instanceof Api.User ? userName(self) : "me";
+        senderCache.set("self", name);
+        return name;
+      }
+
+      let key: string;
+      if (source instanceof Api.PeerUser) key = `user:${source.userId}`;
+      else if (source instanceof Api.PeerChannel) key = `channel:${source.channelId}`;
+      else if (source instanceof Api.PeerChat) key = `chat:${source.chatId}`;
+      else return "unknown";
+
+      const cached = senderCache.get(key);
+      if (cached !== undefined) return cached;
+      // Use the marked ID, so a channel or group ID cannot resolve to a user with the same ID.
+      const name = await this.resolveSenderName(bigInt(getPeerId(source)));
+      senderCache.set(key, name);
+      return name;
+    };
+
+    let offsetId = 0;
+    let offsetDate = options.to === undefined ? 0 : Math.min(options.to + 1, 0x7fffffff);
+    let emitted = 0;
+    while (emitted < options.limit) {
+      const limit = Math.min(EXPORT_BATCH_SIZE, options.limit - emitted);
+      const request = new Api.messages.GetHistory({
+        peer,
+        offsetId,
+        offsetDate,
+        addOffset: 0,
+        limit,
+        maxId: 0,
+        minId: 0,
+        hash: bigInt(0),
+      });
+      const page = this.rateLimiter.execute(async () => {
+        // Checked on every attempt, so a retry after a flood wait does not send another request.
+        throwIfExportCancelled(signal);
+        this.assertSameClient(client);
+        try {
+          return await client.invoke(request, undefined, { abortSignal: signal });
+        } catch (error) {
+          throwIfExportCancelled(signal);
+          throw error;
+        }
+      }, `exportChatHistory for ${chatId}`);
+      const result = await untilExportCancelled(page, signal);
+      this.assertSameClient(client);
+      if (!result || result instanceof Api.messages.MessagesNotModified) break;
+      const rawMessages = result.messages;
+      if (!rawMessages.length) break;
+      const nextOffsetId = rawMessages.reduce((min, message) => Math.min(min, message.id), rawMessages[0].id);
+      if (offsetId !== 0 && nextOffsetId >= offsetId) break;
+      hydrateSenderCache(result.users, result.chats);
+
+      const batch: ExportMessageRecord[] = [];
+      let hitFromBound = false;
+      for (const message of rawMessages) {
+        if (message instanceof Api.MessageEmpty) continue;
+        const date = message.date ?? 0;
+        if (options.to !== undefined && date > options.to) continue;
+        if (options.from !== undefined && date < options.from) {
+          hitFromBound = true;
+          break;
+        }
+        if (!(message instanceof Api.Message)) continue;
+
+        const sender = await untilExportCancelled(resolveCachedSender(message), signal);
+        // Names come from the current client: after a relogin they would be another account's contacts.
+        this.assertSameClient(client);
+
+        batch.push({
+          id: message.id,
+          date: new Date(date * 1000).toISOString(),
+          sender,
+          text: message.message ?? "",
+          replyTo: message.replyTo instanceof Api.MessageReplyHeader ? message.replyTo.replyToMsgId : undefined,
+          media: this.extractMediaInfo(message.media),
+          reactions: this.extractReactions(message.reactions),
+        });
+        if (++emitted >= options.limit) break;
+      }
+      if (batch.length) yield batch;
+      if (hitFromBound || emitted >= options.limit) break;
+      offsetId = nextOffsetId;
+      offsetDate = 0;
     }
   }
 

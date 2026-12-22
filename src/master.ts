@@ -23,6 +23,11 @@ import { registerTools } from "./tools/index.js";
 // connected client, not just its own (issue #71).
 const TOOL_CALL_TIMEOUT_MS = 28_000;
 
+// Share of that ceiling after which a handler's `signal` aborts: a tool that watches it can clean
+// up and answer by itself, before the call is abandoned and the connection marked unhealthy.
+// Counted from the arrival of the request: the caller's own 30s include the time spent in a queue.
+const TOOL_SIGNAL_SHARE = 0.9;
+
 let cleanedUp = false;
 
 function cleanup() {
@@ -85,7 +90,7 @@ export function handleClient(
   const toolCallTimeoutMs = opts.toolCallTimeoutMs ?? TOOL_CALL_TIMEOUT_MS;
   let buf = "";
   let processing = false;
-  const queue: IpcMessage[] = [];
+  const queue: Array<{ msg: IpcMessage; signal: AbortSignal }> = [];
 
   // Per-socket FIFO: messages from one client execute in arrival order.
   // Parallelism across DIFFERENT clients is enforced by globalLock (acquired per handler),
@@ -94,10 +99,11 @@ export function handleClient(
     if (processing) return;
     processing = true;
     while (queue.length > 0) {
-      const msg = queue.shift();
-      if (!msg) break;
+      const next = queue.shift();
+      if (!next) break;
+      const { msg, signal } = next;
       if (msg.type === "tool") {
-        await handleToolRequest(socket, msg, mcpServer, telegram, toolCallTimeoutMs);
+        await handleToolRequest(socket, msg, mcpServer, telegram, signal, toolCallTimeoutMs);
       } else if (msg.type === "login_start") {
         await handleLoginStart(socket, msg, telegram);
       }
@@ -110,7 +116,8 @@ export function handleClient(
     buf += chunk.toString("utf-8");
     const { messages, remaining } = parseMessages(buf);
     buf = remaining;
-    for (const msg of messages) queue.push(msg);
+    const signalMs = Math.floor(toolCallTimeoutMs * TOOL_SIGNAL_SHARE);
+    for (const msg of messages) queue.push({ msg, signal: AbortSignal.timeout(signalMs) });
     drainQueue();
   });
 
@@ -138,6 +145,7 @@ async function handleToolRequest(
   req: IpcToolRequest,
   mcpServer: McpServerInternal,
   telegram: TelegramService,
+  signal: AbortSignal,
   timeoutMs: number = TOOL_CALL_TIMEOUT_MS,
 ) {
   const tool = mcpServer._registeredTools[req.tool];
@@ -153,7 +161,7 @@ async function handleToolRequest(
     }
     const unlock = await globalLock.acquire();
     try {
-      response.result = await withTimeout(tool.handler(req.args ?? {}, {}), timeoutMs, req.tool);
+      response.result = await withTimeout(tool.handler(req.args ?? {}, { signal }), timeoutMs, req.tool);
     } catch (err) {
       response.error = err instanceof Error ? err.message : String(err);
       // A call that burns the whole budget is the signature of a dead MTProto transport that

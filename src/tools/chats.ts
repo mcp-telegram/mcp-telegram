@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { joinChatText, type TelegramService } from "../telegram-client.js";
+import { joinChatText, missingChatDetails, type TelegramService } from "../telegram-client.js";
 import { checkReadablePath } from "./file-access.js";
 import { DESTRUCTIVE, fail, ok, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
 
@@ -93,6 +93,7 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
           ...(info.username ? [`Username: @${info.username}`] : []),
           ...(info.description ? [`Description: ${info.description}`] : []),
           ...(info.membersCount != null ? [`Members: ${info.membersCount}`] : []),
+          ...missingChatDetails(info),
         ];
         return ok(lines.join("\n"));
       } catch (e) {

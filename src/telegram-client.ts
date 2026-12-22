@@ -540,6 +540,38 @@ function folderPeerKey(peer: Api.TypeInputPeer): string | undefined {
 
 const NUMERIC_ID_RE = /^-?\d+$/;
 
+/**
+ * Whether a chat reference is an address (ID, phone, username, Telegram link, the account itself)
+ * and so must never be matched with display names, even if Telegram or teleproto does not know it.
+ */
+function isAddress(ref: string): boolean {
+  return (
+    ref === "me" ||
+    ref.startsWith("@") ||
+    // An ID or a phone: digits of any script with phone punctuation, no letters.
+    (/^[\p{Nd}\p{Pd}\s()+.\u2212]+$/u.test(ref) && /\p{Nd}/u.test(ref)) ||
+    /^[a-z][a-z\d+.-]*:\/\/|^tg:/i.test(ref) ||
+    /(^|[/.])(t|telegram)\.(me|dog)(?![\w.-])/i.test(ref)
+  );
+}
+
+/**
+ * The chat reference as every resolver compares it. teleproto trims usernames and reads "Me" as
+ * the account itself; unless this happens before our own checks, " @name", "9 ", "Me" or an ID
+ * with an invisible character would count as display names and could pick somebody else's chat.
+ */
+function normalizeChatRef(ref: string): string {
+  // Full-width digits and "@" as plain ones, without invisible characters and variation selectors.
+  const plain = ref
+    .normalize("NFKC")
+    .replace(/[\p{Cf}\p{Mn}]/gu, "")
+    .trim();
+  if (!plain) throw new Error("The chat is empty: pass a numeric ID, an @username or a chat name");
+  if (/^(@?me|this)$/i.test(plain)) return "me";
+  // A display name stays as typed: joiners and selectors are part of ordinary emoji.
+  return isAddress(plain) ? plain : ref.trim();
+}
+
 /** Outcome of joinChat: chat details only when the account actually joined now. */
 export type JoinChatResult =
   | { status: "joined"; id: string; title: string; type: string }
@@ -606,6 +638,24 @@ function countInChats(chats: Api.TypeChat[] | undefined, entity: Api.Channel | A
 function floodSeconds(e: unknown): number | undefined {
   const seconds = (e as { seconds?: unknown })?.seconds;
   return typeof seconds === "number" ? seconds : undefined;
+}
+
+/** Telegram's limit of message IDs per delete request. */
+const DELETE_BATCH = 100;
+
+/** Outcome of deleteMessages: which IDs were deleted, and which are not messages of that chat. */
+export interface DeleteMessagesResult {
+  deleted: number[];
+  notFound: number[];
+}
+
+/** Tool text for a deleteMessages outcome; shared by the stdio and hosted tool handlers. */
+export function deleteMessagesText({ deleted, notFound }: DeleteMessagesResult, chatId: string): string {
+  if (deleted.length + notFound.length === 0) return "Nothing deleted: no message IDs given.";
+  const missing = `no message with ID ${notFound.join(", ")} in this chat (already deleted, or the ID is from another chat)`;
+  if (deleted.length === 0) return `Nothing deleted in ${chatId}: ${missing}.`;
+  const done = `Deleted ${deleted.length} message(s) in ${chatId}`;
+  return notFound.length === 0 ? done : `${done}: ${deleted.join(", ")}. Not deleted: ${missing}.`;
 }
 
 /** Tool text when the message to transcribe has no voice in it. */
@@ -1088,6 +1138,10 @@ export class TelegramService {
    */
   private createClient(session: StringSession): TelegramClient {
     const proxy = resolveProxy();
+    // teleproto looks a string up in the session by username and, failing that, by display name,
+    // before asking Telegram. Anyone can call themselves "@someone", so a message to that username
+    // could go to them. Display names are matched only by resolveChat, among the dialogs.
+    session.getEntityRowsByName = () => undefined;
     return withRpcCodes(
       new TelegramClient(session, this.apiId, this.apiHash, {
         connectionRetries: 5,
@@ -2471,12 +2525,38 @@ export class TelegramService {
     }, `editMessage ${messageId} in ${chatId}`);
   }
 
-  async deleteMessages(chatId: string, messageIds: number[]): Promise<void> {
+  /**
+   * Delete messages for everyone, only those that are in this chat. Outside channels message IDs
+   * are numbered per account and messages.DeleteMessages has no chat, so an ID from another
+   * private chat or group would delete the message there.
+   */
+  async deleteMessages(chatId: string, messageIds: number[]): Promise<DeleteMessagesResult> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    await this.rateLimiter.execute(async () => {
-      const resolved = await this.resolvePeer(chatId);
-      await this.client?.deleteMessages(resolved, messageIds, { revoke: true });
-    }, `deleteMessages in ${chatId}`);
+    const client = this.client;
+    const ids = [...new Set(messageIds)];
+    const { peer, deleted } = await this.rateLimiter.execute(async () => {
+      const peer = await client.getInputEntity(await this.resolvePeer(chatId));
+      // teleproto leaves out messages of other chats.
+      const found = await client.getMessages(peer, { ids: [...ids] });
+      const here = new Set(found.map((m) => m?.id));
+      return { peer, deleted: ids.filter((id) => here.has(id)) };
+    }, "deleteMessages lookup");
+    this.assertSameClient(client);
+    // The chat is left out of both retry contexts: they are logged, and it can be a phone number.
+    // Separate from the lookup: retried together after a network error, deleted messages would look missing.
+    for (let done = 0; done < deleted.length; done += DELETE_BATCH) {
+      try {
+        await this.rateLimiter.execute(async () => {
+          this.assertSameClient(client);
+          await client.deleteMessages(peer, deleted.slice(done, done + DELETE_BATCH), { revoke: true });
+        }, "deleteMessages");
+      } catch (e) {
+        if (done === 0) throw e;
+        const reason = e instanceof Error ? e.message : String(e);
+        throw new Error(`${reason}. Already deleted before this error: ${deleted.slice(0, done).join(", ")}`);
+      }
+    }
+    return { deleted, notFound: ids.filter((id) => !deleted.includes(id)) };
   }
 
   async getScheduledMessages(chatId: string): Promise<
@@ -2762,9 +2842,10 @@ export class TelegramService {
    * Resolve a chat by ID, username, or display name.
    * Falls back to searching user's dialogs if getEntity() fails.
    */
-  async resolveChat(chatId: string): Promise<ChatEntity> {
+  async resolveChat(ref: string): Promise<ChatEntity> {
     const client = this.client;
     if (!client) throw new Error(NOT_CONNECTED_ERROR);
+    const chatId = normalizeChatRef(ref);
 
     // A number is an ID, never a name: one path for every numeric lookup (see resolveNumericPeer).
     if (NUMERIC_ID_RE.test(chatId)) {
@@ -2794,6 +2875,13 @@ export class TelegramService {
       return entity;
     }
 
+    // The account itself: a failure here must not fall through to a dialog called "Me".
+    if (chatId === "me") {
+      const me = await client.getEntity("me");
+      this.assertSameClient(client);
+      return me;
+    }
+
     const cached = this.entityCache.get(chatId);
     if (cached) return cached;
 
@@ -2805,6 +2893,10 @@ export class TelegramService {
       return entity;
     } catch (e) {
       if (e instanceof ChatLookupError) throw e;
+      // A flood wait or a network failure does not say that there is no such username.
+      if (!isUnknownPeerError(e)) throw e;
+      // An address is nothing else: a chat titled "@name" may belong to anyone.
+      if (isAddress(chatId)) throw cannotFindChatError(chatId);
       // Fall through to dialog search
     }
 
@@ -2814,21 +2906,15 @@ export class TelegramService {
     // Search dialogs by display name
     const query = chatId.toLowerCase();
 
-    // Exact match first
-    const exact = dialogs.find((d) => d.title?.toLowerCase() === query);
-    if (exact?.entity) {
-      this.entityCache.set(chatId, exact.entity);
-      return exact.entity;
+    // Exact match first, then partial; several chats with one name are never guessed between
+    const exact = dialogs.filter((d) => d.title?.toLowerCase() === query);
+    const named = exact.length > 0 ? exact : dialogs.filter((d) => d.title?.toLowerCase().includes(query));
+    if (named.length === 1 && named[0].entity) {
+      this.entityCache.set(chatId, named[0].entity);
+      return named[0].entity;
     }
-
-    // Partial match
-    const partial = dialogs.filter((d) => d.title?.toLowerCase().includes(query));
-    if (partial.length === 1 && partial[0].entity) {
-      this.entityCache.set(chatId, partial[0].entity);
-      return partial[0].entity;
-    }
-    if (partial.length > 1) {
-      const matches = partial.map((d) => `  ${d.title} (${d.entity ? markedPeerId(d.entity) : "?"})`).join("\n");
+    if (named.length > 1) {
+      const matches = named.map((d) => `  ${d.title} (${d.entity ? markedPeerId(d.entity) : "?"})`).join("\n");
       throw new Error(`Multiple chats match "${chatId}". Use the numeric ID instead:\n${matches}`);
     }
 
@@ -2839,9 +2925,10 @@ export class TelegramService {
    * Resolve chatId to a peer that teleproto methods accept: "me", an @username as is, a numeric
    * ID through resolveNumericPeer, anything else by display name among the dialogs.
    */
-  private async resolvePeer(chatId: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
-    // Normalize '@me' — GramJS only intercepts the plain 'me' string as InputPeerSelf
-    if (chatId === "@me") return "me";
+  private async resolvePeer(ref: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
+    const chatId = normalizeChatRef(ref);
+    // The account itself is never looked for among the dialogs: a chat may be called "Me".
+    if (chatId === "me") return "me";
     // @usernames resolve directly via contacts.ResolveUsername
     if (chatId.startsWith("@")) return chatId;
     if (NUMERIC_ID_RE.test(chatId)) return this.resolveNumericPeer(chatId);
@@ -2953,7 +3040,8 @@ export class TelegramService {
    * numbers); anything else (username, phone, "me") is passed on to teleproto as before.
    */
   private async numericSafe(ref: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
-    return NUMERIC_ID_RE.test(ref) ? this.resolveNumericPeer(ref) : ref;
+    const id = normalizeChatRef(ref);
+    return NUMERIC_ID_RE.test(id) ? this.resolveNumericPeer(id) : id;
   }
 
   /**

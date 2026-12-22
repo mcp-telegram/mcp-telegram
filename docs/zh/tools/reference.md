@@ -36,7 +36,7 @@ Telegram MCP Server 提供按类别组织的 185 个工具。所有工具通过 
 | ------ | ------ |
 | `telegram-list-chats` | 列出聊天（支持过滤） |
 | `telegram-read-messages` | 读取最近消息（支持分页） |
-| `telegram-export-chat` | 将一个聊天的历史消息按从新到旧的顺序流式写入本地 JSONL 或 Markdown 文件。可指定包含端点的日期范围和条数上限（默认 1000，最多 10000）。默认使用系统临时目录，仍受目录访问规则限制。仅返回文件路径和消息条数。 |
+| `telegram-export-chat` | 将一个聊天的历史消息按从新到旧的顺序流式写入本地 JSONL 或 Markdown 文件。可指定包含端点的日期范围和条数上限（默认 1000，最多 10000）。默认使用系统临时目录，仍受目录访问规则限制。仅返回文件路径、消息条数和 `limitReached`（为 `true` 时可能还有更早的消息）。 |
 | `telegram-search-messages` | 在特定聊天中搜索 |
 | `telegram-search-global` | 跨所有聊天搜索 |
 | `telegram-search-chats` | 按名称搜索聊天 |

@@ -3351,7 +3351,7 @@ export class TelegramService {
         if (++emitted >= options.limit) break;
       }
       if (batch.length) yield batch;
-      if (hitFromBound || emitted >= options.limit || rawMessages.length < limit) break;
+      if (hitFromBound || emitted >= options.limit) break;
       offsetId = nextOffsetId;
       offsetDate = 0;
     }

@@ -231,10 +231,14 @@ describe("every tool that takes a local path goes through the policy", () => {
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts") && n !== "file-access.ts")) {
       const src = read(join(dir, f), "utf8");
       const takesPath = /\b(filePath|downloadPath|savePath|photoPath|outputPath)\s*:\s*(z\.|absolutePath)/.test(src);
-      const checks = /checkReadablePath\(|prepareWritablePath\(/.test(src);
+      const checks = /checkReadablePath\(|prepareWritablePath\(|openWritableFile\(/.test(src);
       if (takesPath && !checks) offenders.push(f);
     }
-    assert.deepEqual(offenders, [], "a tool file accepts a path without checkReadablePath/prepareWritablePath");
+    assert.deepEqual(
+      offenders,
+      [],
+      "a tool file accepts a path without checkReadablePath/prepareWritablePath/openWritableFile",
+    );
   });
 });
 

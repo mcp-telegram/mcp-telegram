@@ -1,4 +1,4 @@
-import { type FileHandle, open, truncate, unlink } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
@@ -12,7 +12,7 @@ import {
 } from "../export-format.js";
 import { writeAll } from "../media-transfer.js";
 import type { TelegramService } from "../telegram-client.js";
-import { prepareWritablePath } from "./file-access.js";
+import { openWritableFile, releaseReservedPath } from "./file-access.js";
 import { fail, ok, READ_ONLY, requireConnection } from "./shared.js";
 
 export function registerExportTools(server: McpServer, telegram: TelegramService) {
@@ -24,7 +24,7 @@ export function registerExportTools(server: McpServer, telegram: TelegramService
         "Stream one chat's history newest-first to a local JSONL or Markdown file without changing Telegram read state. " +
         "Defaults to the OS temp folder. The allowed folders policy applies and existing files are preserved. " +
         "Optional inclusive from/to bounds accept ISO 8601 or Unix seconds. Limit defaults to 1000 and is capped at 10000. " +
-        "Returns only the written path and message count.",
+        "Returns only the written path, message count and limitReached (true means older matching messages may remain).",
       inputSchema: {
         chatId: z.string().min(1).describe("Chat ID or username (e.g. @username or numeric ID)"),
         format: z.enum(["jsonl", "markdown"]).describe("Output format: 'jsonl' or 'markdown'"),
@@ -52,8 +52,7 @@ export function registerExportTools(server: McpServer, telegram: TelegramService
       },
     },
     async ({ chatId, format, outputPath, from, to, limit }) => {
-      let reservedPath: string | undefined;
-      let handle: FileHandle | undefined;
+      let reserved: { path: string; handle: FileHandle } | undefined;
       try {
         const validated = validateExportOptions({ chatId, format, from, to, limit });
         if (outputPath !== undefined && typeof outputPath !== "string") throw new Error("outputPath must be a string");
@@ -61,11 +60,10 @@ export function registerExportTools(server: McpServer, telegram: TelegramService
         if (connectionError) return fail(new Error(connectionError));
 
         const candidate = outputPath ?? buildDefaultExportPath(validated.chatId, validated.format);
-        reservedPath = await prepareWritablePath(candidate, telegram.credentialFiles);
-        const file = await open(reservedPath, "w", 0o600);
-        handle = file;
+        reserved = await openWritableFile(candidate);
+        const { path, handle } = reserved;
         const write = (text: string) =>
-          writeAll((buffer, offset, length) => file.write(buffer, offset, length), Buffer.from(text));
+          writeAll((buffer, offset, length) => handle.write(buffer, offset, length), Buffer.from(text));
 
         const markdown = validated.format === "markdown";
         const formatMessage = markdown ? formatMarkdownMessage : formatJsonlRecord;
@@ -76,17 +74,13 @@ export function registerExportTools(server: McpServer, telegram: TelegramService
           await write(batch.map(formatMessage).join(""));
           count += batch.length;
         }
-        await file.close();
-        return ok(JSON.stringify({ path: reservedPath, count }));
+        await handle.close();
+        return ok(JSON.stringify({ path, count, limitReached: count >= validated.limit }));
       } catch (error) {
-        if (reservedPath !== undefined) {
-          // Clear any written data and close before unlinking, including on Windows.
-          if (handle) {
-            await handle.truncate(0).catch(() => {});
-            await handle.close().catch(() => {});
-          }
-          await truncate(reservedPath, 0).catch(() => {});
-          await unlink(reservedPath).catch(() => {});
+        if (reserved) {
+          await reserved.handle.truncate(0).catch(() => {});
+          await reserved.handle.close().catch(() => {});
+          await releaseReservedPath(reserved.path);
         }
         return fail(error);
       }

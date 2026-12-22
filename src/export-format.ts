@@ -120,14 +120,24 @@ export function formatJsonlRecord(msg: ExportMessageRecord): string {
 }
 
 export function formatMarkdownHeader(chatId: string): string {
-  return `# Telegram Chat Export: ${sanitize(oneLine(chatId))}\n\n`;
+  return `# Telegram Chat Export: ${escapeInline(chatId)}\n\n`;
+}
+
+function escapeInline(text: string): string {
+  return sanitize(oneLine(text)).replace(/[\\`*_[\]<>~&]/g, "\\$&");
+}
+
+function fenced(text: string): string {
+  const longestRun = (text.match(/`+/g) ?? []).reduce((longest, run) => Math.max(longest, run.length), 0);
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  return `${fence}\n${text}\n${fence}`;
 }
 
 export function formatMarkdownMessage(msg: ExportMessageRecord): string {
-  const sections = [`### [#${msg.id}] ${sanitize(oneLine(msg.date))} — ${sanitize(oneLine(msg.sender))}`];
+  const sections = [`### [#${msg.id}] ${sanitize(oneLine(msg.date))} — ${escapeInline(msg.sender)}`];
   if (msg.replyTo !== undefined) sections.push(`> Reply to #${msg.replyTo}`);
-  if (msg.text) sections.push(sanitize(msg.text.replace(/\r\n?/g, "\n")));
-  if (msg.media) sections.push(`Media: ${sanitize(formatMedia(msg.media)).trim()}`);
+  if (msg.text) sections.push(fenced(sanitize(msg.text.replace(/\r\n?/g, "\n"))));
+  if (msg.media) sections.push(`Media: [${escapeInline(formatMedia(msg.media).trim().slice(1, -1))}]`);
   if (msg.reactions?.length) sections.push(`Reactions: ${sanitize(formatReactions(msg.reactions)).trim()}`);
   return `${sections.join("\n\n")}\n\n---\n\n`;
 }

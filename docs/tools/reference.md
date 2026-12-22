@@ -36,7 +36,7 @@ Telegram MCP Server provides 185 tools organized by category. All tools are auto
 | ------ | ------------- |
 | `telegram-list-chats` | List your chats with filters (users, groups, channels) |
 | `telegram-read-messages` | Read recent messages from a chat with pagination |
-| `telegram-export-chat` | Stream a chat's history newest-first to a local JSONL or Markdown file, with optional inclusive dates and a limit (default 1,000, max 10,000). Uses the OS temp folder by default, subject to the allowed folders policy. Returns the path and message count. |
+| `telegram-export-chat` | Stream a chat's history newest-first to a local JSONL or Markdown file, with optional inclusive dates and a limit (default 1,000, max 10,000). Uses the OS temp folder by default, subject to the allowed folders policy. Returns the path, message count and `limitReached`, which is `true` when older messages may remain. |
 | `telegram-search-messages` | Search messages in a specific chat by keyword |
 | `telegram-search-global` | Search messages across all chats at once |
 | `telegram-search-chats` | Find chats by name or description |

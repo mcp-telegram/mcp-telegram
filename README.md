@@ -86,7 +86,7 @@ A QR code will appear in the terminal. Open Telegram on your phone, go to **Sett
 > The password is only used locally to answer Telegram's SRP challenge and is never persisted.
 
 > **Local files:** tools that upload a file (`telegram-send-file`, `telegram-send-voice`, `telegram-send-album`, stories, profile and group photos) read files under your home folder and temp folders, and downloads are saved to `Downloads`, `Desktop`, `Documents` or temp folders. Hidden files and folders (`~/.ssh`, `~/.mcp-telegram`, ...), `~/Library`, `~/AppData` and the session file are always refused, and an existing file is never overwritten (`name (1).ext` is used). To use other folders, list them in `MCP_TELEGRAM_FILE_DIRS` (separated by `:`, or `;` on Windows); this replaces the defaults.
-> `telegram-export-chat` streams chat history to JSONL or Markdown and returns the saved path and message count. It uses the OS temp folder by default. If `MCP_TELEGRAM_FILE_DIRS` excludes that folder, provide an `outputPath` in an allowed folder.
+> `telegram-export-chat` streams chat history to JSONL or Markdown and returns the saved path, message count and whether the limit was reached. It uses the OS temp folder by default. If `MCP_TELEGRAM_FILE_DIRS` excludes that folder, provide an `outputPath` in an allowed folder.
 
 ### 3. Add to Claude
 

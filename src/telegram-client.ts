@@ -29,6 +29,7 @@ import {
   MediaReader,
   type MediaSource,
   mapMediaError,
+  mediaTypeName,
   nameWithSniffedExtension,
   notDownloadable,
   photoFileName,
@@ -449,8 +450,16 @@ function ensureSessionDir(filePath: string): void {
   secureSessionDir(dirname(filePath));
 }
 
-/** Media descriptor in message lists; `title`/`text` are Instant View page content, not the author's text. */
-export type MessageMediaInfo = { type: string; fileName?: string; size?: number } & InstantViewSummary;
+/**
+ * Media descriptor in message lists. For a web page `title`/`text` are Instant View content, not the
+ * author's text; for a poll `title` is the question and `options` its answers.
+ */
+export type MessageMediaInfo = {
+  type: string;
+  fileName?: string;
+  size?: number;
+  options?: string[];
+} & InstantViewSummary;
 
 /** Position in a forum topic list for channels.GetForumTopics */
 type ForumTopicsCursor = { offsetDate: number; offsetId: number; offsetTopic: number };
@@ -3294,7 +3303,7 @@ export class TelegramService {
 
   /** Extract media info from a message */
   private extractMediaInfo(media: Api.TypeMessageMedia | undefined): MessageMediaInfo | undefined {
-    if (!media) return undefined;
+    if (!media || media instanceof Api.MessageMediaEmpty) return undefined;
     if (media instanceof Api.MessageMediaPhoto) {
       return { type: "photo" };
     }
@@ -3314,7 +3323,13 @@ export class TelegramService {
       // Instant View text is third-party page content: it goes here, never into the message text
       return { type: "webpage", ...summarizeInstantView(media) };
     }
-    return undefined;
+    if (media instanceof Api.MessageMediaPoll) {
+      // One incomplete poll must not fail the whole page.
+      const { question, answers } = media.poll ?? {};
+      return { type: "poll", title: question?.text ?? "", options: (answers ?? []).map(pollAnswerLabel) };
+    }
+    // Such a message usually has no text either, so without a type it would look empty.
+    return { type: mediaTypeName(media) };
   }
 
   /** Resolve sender ID to a display name */

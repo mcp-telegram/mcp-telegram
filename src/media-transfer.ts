@@ -114,12 +114,13 @@ const MEDIA_TYPE_NAMES: Record<string, string> = {
   MessageMediaUnsupported: "unsupported media",
   MessageMediaWebPage: "link preview without a file",
   MessageMediaToDo: "checklist",
+  MessageMediaVideoStream: "live stream",
   WebDocument: "web document",
   WebDocumentNoProxy: "web document",
 };
 
-/** Human name of a non-downloadable media object, e.g. "contact" or "poll". */
-function mediaTypeName(media: unknown): string {
+/** Human name of a media object without a descriptor of its own, e.g. "contact" or "poll". */
+export function mediaTypeName(media: unknown): string {
   const className = (media as { className?: unknown } | null)?.className;
   if (typeof className !== "string") return "media";
   return MEDIA_TYPE_NAMES[className] ?? className.replace(/^MessageMedia/, "").toLowerCase();

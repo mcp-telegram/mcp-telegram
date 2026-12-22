@@ -584,6 +584,29 @@ export function messageLinkText(result: MessageLinkResult): string {
   return result.link;
 }
 
+/** How long getChatInfo waits, once, when Telegram limits the request for chat details, in seconds. */
+const CHAT_DETAILS_MAX_WAIT_S = 5;
+
+/** Lines of get-chat-info about details that were not loaded; shared by the stdio and hosted tool handlers. */
+export function missingChatDetails(info: { membersCount?: number; detailsRetryAfter?: number }): string[] {
+  if (info.detailsRetryAfter === undefined) return [];
+  const what =
+    info.membersCount == null ? "description and member count" : "description; the member count may be outdated";
+  return [`Not loaded: ${what}. Telegram limits these requests right now; ask again in ${info.detailsRetryAfter} s.`];
+}
+
+/** Member count of exactly this chat among the chats of a response. */
+function countInChats(chats: Api.TypeChat[] | undefined, entity: Api.Channel | Api.Chat): number | undefined {
+  const same = chats?.find((c) => c.className === entity.className && c.id.toString() === entity.id.toString());
+  return (same as Api.Channel | Api.Chat | undefined)?.participantsCount ?? undefined;
+}
+
+/** The wait Telegram asked for in a flood error, in seconds. */
+function floodSeconds(e: unknown): number | undefined {
+  const seconds = (e as { seconds?: unknown })?.seconds;
+  return typeof seconds === "number" ? seconds : undefined;
+}
+
 /** Tool text when the message to transcribe has no voice in it. */
 export const NOT_A_VOICE_TEXT = "Nothing to transcribe: this message is not a voice or video note.";
 
@@ -3096,9 +3119,14 @@ export class TelegramService {
     isBot?: boolean;
     isContact?: boolean;
     forum?: boolean;
+    /** Set when Telegram limited the request for details: seconds until the description and count can be asked for. */
+    detailsRetryAfter?: number;
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    const client = this.client;
     const entity = await this.resolveChat(chatId);
+    this.assertSameClient(client);
+    let detailsRetryAfter: number | undefined;
     if (entity instanceof Api.User) {
       const parts = [entity.firstName, entity.lastName].filter(Boolean);
       return {
@@ -3114,14 +3142,21 @@ export class TelegramService {
       let membersCount = entity.participantsCount ?? undefined;
       let description: string | undefined;
       try {
-        const full = await this.client.invoke(new Api.channels.GetFullChannel({ channel: entity }));
+        // Without a usable access hash ask by the exact ID; if Telegram refuses, the basic info stays.
+        // Given the entity instead, teleproto would look it up first and sleep through that limit.
+        const channel =
+          (await this.knownInputChannel(client, entity)) ??
+          new Api.InputChannel({ channelId: entity.id, accessHash: bigInt(0) });
+        const full = await this.chatDetails(client, new Api.channels.GetFullChannel({ channel }));
         if (full.fullChat instanceof Api.ChannelFull) {
-          membersCount = membersCount ?? full.fullChat.participantsCount ?? undefined;
+          membersCount = full.fullChat.participantsCount ?? countInChats(full.chats, entity) ?? membersCount;
           description = full.fullChat.about || undefined;
         }
-      } catch {
+      } catch (e) {
         // May fail for some channels — fall back to basic info
+        detailsRetryAfter = this.pauseDescriptions(client, e);
       }
+      this.assertSameClient(client);
       return {
         id: markedPeerId(entity),
         name: entity.title,
@@ -3130,28 +3165,33 @@ export class TelegramService {
         description,
         membersCount,
         forum: Boolean(entity.forum) || undefined,
+        ...(detailsRetryAfter !== undefined && { detailsRetryAfter }),
       };
     }
     if (entity instanceof Api.Chat) {
       let membersCount = entity.participantsCount ?? undefined;
       let description: string | undefined;
       try {
-        const full = await this.client.invoke(new Api.messages.GetFullChat({ chatId: entity.id }));
+        const full = await this.chatDetails(client, new Api.messages.GetFullChat({ chatId: entity.id }));
         if (full.fullChat instanceof Api.ChatFull) {
-          if (!membersCount && full.fullChat.participants instanceof Api.ChatParticipants) {
-            membersCount = full.fullChat.participants.participants.length;
-          }
+          const list = full.fullChat.participants;
+          membersCount =
+            (list instanceof Api.ChatParticipants ? list.participants.length : countInChats(full.chats, entity)) ??
+            membersCount;
           description = full.fullChat.about || undefined;
         }
-      } catch {
+      } catch (e) {
         // Fall back to basic info
+        detailsRetryAfter = this.pauseDescriptions(client, e);
       }
+      this.assertSameClient(client);
       return {
         id: markedPeerId(entity),
         name: entity.title,
         type: "group",
         description,
         membersCount,
+        ...(detailsRetryAfter !== undefined && { detailsRetryAfter }),
       };
     }
     // E.g. a channel or group the account was banned from (ChannelForbidden/ChatForbidden).
@@ -3341,20 +3381,49 @@ export class TelegramService {
           }
         }
       } catch (e) {
-        const seconds = (e as { seconds?: unknown })?.seconds;
-        if (typeof seconds === "number") {
-          // A parallel search may already have been told to wait longer.
-          const known = this.descriptionsPausedUntil.get(client) ?? 0;
-          this.descriptionsPausedUntil.set(client, Math.max(known, Date.now() + seconds * 1000));
-          return;
-        }
+        if (this.pauseDescriptions(client, e) !== undefined) return;
         // Anything else concerns this chat only (private channels, etc.): go on without it.
       }
     }
   }
 
   /**
-   * The input channel of a found channel, without any request: from the entity itself or, when it
+   * Chat details for getChatInfo, which already knows the name, ID and type. searchChats can use
+   * this limit up, and teleproto would sleep through a wait of up to a minute, several times in a
+   * row. Here a short wait is allowed once; a longer or a second one is thrown.
+   */
+  private async chatDetails(
+    client: TelegramClient,
+    request: Api.channels.GetFullChannel | Api.messages.GetFullChat,
+  ): Promise<Api.messages.ChatFull> {
+    const send = () => client.invoke(request, undefined, { floodSleepThreshold: 0 });
+    try {
+      return await send();
+    } catch (e) {
+      // Before waiting: a parallel search must not spend the same limit meanwhile.
+      const seconds = this.pauseDescriptions(client, e);
+      if (seconds === undefined || seconds > CHAT_DETAILS_MAX_WAIT_S) throw e;
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      this.assertSameClient(client);
+      return send();
+    }
+  }
+
+  /**
+   * If Telegram refused a request for chat details with a flood wait, pause the optional ones in
+   * searchChats until it is over and return the wait in seconds.
+   */
+  private pauseDescriptions(client: TelegramClient, e: unknown): number | undefined {
+    const seconds = floodSeconds(e);
+    if (seconds === undefined) return undefined;
+    // A parallel request may already have been told to wait longer.
+    const known = this.descriptionsPausedUntil.get(client) ?? 0;
+    this.descriptionsPausedUntil.set(client, Math.max(known, Date.now() + seconds * 1000));
+    return seconds;
+  }
+
+  /**
+   * The input channel of a channel entity, without any request: from the entity itself or, when it
    * is partial (min, no access hash), from teleproto's cache for exactly this ID. Left to
    * teleproto, a partial entity is looked up again: with a request that may sleep through a
    * flood wait, or by display name, which can answer with another channel.

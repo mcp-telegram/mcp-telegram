@@ -523,6 +523,7 @@ describe("TelegramService.getDiscussionMessage", () => {
     });
     const service = makeService(invocations, () => discussionResult);
     const result = await service.getDiscussionMessage("@channel", 42);
+    assert.ok(result);
     const call = invocations.find((r) => r instanceof Api.messages.GetDiscussionMessage) as
       | Api.messages.GetDiscussionMessage
       | undefined;

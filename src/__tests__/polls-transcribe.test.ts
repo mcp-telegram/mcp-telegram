@@ -657,6 +657,7 @@ describe("TelegramService.transcribeAudio", () => {
     });
     const service = makeService(invocations, () => fakeResult);
     const result = await service.transcribeAudio("@chat", 1);
+    assert.ok(result);
     assert.strictEqual(result.transcriptionId, "9876543210");
     assert.strictEqual(result.text, "Hello world");
     assert.strictEqual(result.pending, false);
@@ -672,6 +673,7 @@ describe("TelegramService.transcribeAudio", () => {
     });
     const service = makeService(invocations, () => fakeResult);
     const result = await service.transcribeAudio("@chat", 2);
+    assert.ok(result);
     assert.strictEqual(result.pending, true);
     assert.strictEqual(result.trialRemainsNum, 2);
   });
@@ -686,6 +688,7 @@ describe("TelegramService.transcribeAudio", () => {
     });
     const service = makeService(invocations, () => fakeResult);
     const result = await service.transcribeAudio("@chat", 3);
+    assert.ok(result);
     assert.strictEqual(result.trialRemainsNum, 5);
   });
 });

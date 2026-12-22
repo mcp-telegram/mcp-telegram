@@ -562,10 +562,31 @@ export const NO_TOPICS_TEXT =
 export const BOT_RESPONSE_TIMEOUT_TEXT =
   "The button press was sent, but the bot did not answer in time (BOT_RESPONSE_TIMEOUT), so it is unknown whether it was handled. Check the chat with telegram-read-messages before pressing again.";
 
+/** Tool text when get-replies finds none; Telegram does not say which of the reasons it is. */
+export const NO_REPLIES_TEXT =
+  "No replies: the message has none, does not exist, or cannot have a reply thread (threads exist in supergroups and under channel posts with comments). Read the chat with telegram-read-messages.";
+
+/** Tool text when a post has no discussion thread. */
+export const NO_DISCUSSION_TEXT =
+  "No discussion thread: comments are not enabled for this post, or there is no post with this ID.";
+
+/** Tool text when the message to transcribe has no voice in it. */
+export const NOT_A_VOICE_TEXT = "Nothing to transcribe: this message is not a voice or video note.";
+
 /** Telegram's RPC error code of an error, if any. */
 function rpcCode(e: unknown): string | undefined {
   const code = (e as { errorMessage?: unknown })?.errorMessage;
   return typeof code === "string" ? code : undefined;
+}
+
+/** Whether Telegram refused messages.GetReplies because the message has no reply thread. */
+function isNoReplyThread(e: unknown, peer: Api.TypeInputPeer): boolean {
+  const code = rpcCode(e);
+  if (code === "MSG_ID_INVALID" || code === "TOPIC_ID_INVALID") return true;
+  // Telegram's answer for any private chat, a reachable one too (checked live 2026-12-22): no
+  // threads there. Elsewhere the code may mean a wrong ID or lost access: an InputPeerChat is
+  // built from any negative number, so a basic group is not proven to exist.
+  return code === "PEER_ID_INVALID" && (peer instanceof Api.InputPeerUser || peer instanceof Api.InputPeerSelf);
 }
 /** Errors that mean the referenced chat does not exist or is not known to this account. */
 const UNKNOWN_PEER_RE =
@@ -2464,6 +2485,7 @@ export class TelegramService {
     }, `deleteScheduledMessages in ${chatId}`);
   }
 
+  /** Replies to a message; empty when it has no reply thread (see isNoReplyThread). */
   async getReplies(
     chatId: string,
     messageId: number,
@@ -2483,9 +2505,15 @@ export class TelegramService {
       const resolved = await this.resolvePeer(chatId);
       const peer = await this.client?.getInputEntity(resolved);
       if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
-      const result = await this.client?.invoke(
-        new Api.messages.GetReplies({ peer, msgId: messageId, limit, hash: bigInt(0) }),
-      );
+      let result: Api.messages.TypeMessages | undefined;
+      try {
+        result = await this.client?.invoke(
+          new Api.messages.GetReplies({ peer, msgId: messageId, limit, hash: bigInt(0) }),
+        );
+      } catch (e) {
+        if (isNoReplyThread(e, peer)) return [];
+        throw e;
+      }
       if (!result || result instanceof Api.messages.MessagesNotModified) return [];
       const messages = (result as Api.messages.Messages | Api.messages.MessagesSlice | Api.messages.ChannelMessages)
         .messages;
@@ -4132,6 +4160,7 @@ export class TelegramService {
 
   // ─── Audio transcription ───────────────────────────────────────────────────
 
+  /** Transcribe a voice or video note; null when the message is neither. */
   async transcribeAudio(
     chatId: string,
     messageId: number,
@@ -4141,14 +4170,20 @@ export class TelegramService {
     pending: boolean;
     trialRemainsNum?: number;
     trialRemainsUntilDate?: number;
-  }> {
+  } | null> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const peer = await this.resolvePeer(chatId);
     const client = this.client;
     return this.rateLimiter.execute(async () => {
-      const result = (await client.invoke(
-        new Api.messages.TranscribeAudio({ peer, msgId: messageId }),
-      )) as Api.messages.TranscribedAudio;
+      let result: Api.messages.TranscribedAudio;
+      try {
+        result = (await client.invoke(
+          new Api.messages.TranscribeAudio({ peer, msgId: messageId }),
+        )) as Api.messages.TranscribedAudio;
+      } catch (e) {
+        if (rpcCode(e) === "MSG_VOICE_MISSING") return null;
+        throw e;
+      }
       return {
         transcriptionId: result.transcriptionId.toString(),
         text: result.text ?? "",
@@ -7716,11 +7751,18 @@ export class TelegramService {
 
   // ─── Discussion & Read Receipts ────────────────────────────────────────────
 
-  async getDiscussionMessage(chatId: string, messageId: number): Promise<DiscussionMessageSummary> {
+  /** Discussion thread of a channel post; null when the post has none or does not exist. */
+  async getDiscussionMessage(chatId: string, messageId: number): Promise<DiscussionMessageSummary | null> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const peer = await this.resolvePeer(chatId);
     return this.rateLimiter.execute(async () => {
-      const result = await this.client?.invoke(new Api.messages.GetDiscussionMessage({ peer, msgId: messageId }));
+      let result: Api.messages.TypeDiscussionMessage | undefined;
+      try {
+        result = await this.client?.invoke(new Api.messages.GetDiscussionMessage({ peer, msgId: messageId }));
+      } catch (e) {
+        if (rpcCode(e) === "MSG_ID_INVALID") return null;
+        throw e;
+      }
       if (!result) throw new Error("messages.GetDiscussionMessage returned nothing");
       return summarizeDiscussionMessage(result as Api.messages.DiscussionMessage);
     }, `getDiscussionMessage ${chatId}/${messageId}`);

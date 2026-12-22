@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
   BOT_RESPONSE_TIMEOUT_TEXT,
+  messageLinkText,
   NO_DISCUSSION_TEXT,
   NO_REPLIES_TEXT,
   type TelegramService,
@@ -398,8 +399,8 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
       if (err) return fail(new Error(err));
 
       try {
-        const link = await telegram.getMessageLink(chatId, messageId, thread);
-        return ok(link);
+        const result = await telegram.getMessageLink(chatId, messageId, thread);
+        return ok(messageLinkText(result));
       } catch (e) {
         return fail(e);
       }

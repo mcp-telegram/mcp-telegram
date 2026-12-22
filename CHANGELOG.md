@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.51.4](https://github.com/mcp-telegram/mcp-telegram/compare/v1.51.3...v1.51.4) (2026-12-22)
+
+
+### Fixed
+
+* **chats:** resolve usernames and IDs exactly; delete only messages of the given chat ([#173](https://github.com/mcp-telegram/mcp-telegram/issues/173)) ([2da9aab](https://github.com/mcp-telegram/mcp-telegram/commit/2da9aab64258cf0d8a4e0be7effc8305e1af3320))
+
 ## [1.51.3](https://github.com/mcp-telegram/mcp-telegram/compare/v1.51.2...v1.51.3) (2026-12-22)
 
 

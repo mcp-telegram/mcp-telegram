@@ -367,7 +367,7 @@ const telegramMcp = new MCPClient({
 
 ## Tools
 
-All 185 tools are auto-discoverable via MCP — your AI client will see the full list with parameters and descriptions when connected.
+All tools are auto-discoverable via MCP — your AI client will see the full list with parameters and descriptions when connected.
 
 | Category | Tools |
 |----------|-------|

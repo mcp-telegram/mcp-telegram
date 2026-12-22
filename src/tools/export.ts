@@ -8,6 +8,7 @@ import {
   formatMarkdownHeader,
   formatMarkdownMessage,
   MAX_EXPORT_LIMIT,
+  throwIfExportCancelled,
   validateExportOptions,
 } from "../export-format.js";
 import { writeAll } from "../media-transfer.js";
@@ -51,29 +52,38 @@ export function registerExportTools(server: McpServer, telegram: TelegramService
           .describe("Maximum number of newest matching messages to export (default 1000, max 10000)"),
       },
     },
-    async ({ chatId, format, outputPath, from, to, limit }) => {
+    async ({ chatId, format, outputPath, from, to, limit }, { signal }) => {
       let reserved: { path: string; handle: FileHandle } | undefined;
       try {
         const validated = validateExportOptions({ chatId, format, from, to, limit });
         if (outputPath !== undefined && typeof outputPath !== "string") throw new Error("outputPath must be a string");
+        throwIfExportCancelled(signal);
         const connectionError = await requireConnection(telegram);
         if (connectionError) return fail(new Error(connectionError));
 
+        throwIfExportCancelled(signal);
+        // Taken before the file work, so a relogin meanwhile cannot switch the export to another account.
+        const history = telegram.iterateChatHistory(validated.chatId, { ...validated, signal });
         const candidate = outputPath ?? buildDefaultExportPath(validated.chatId, validated.format);
         reserved = await openWritableFile(candidate);
         const { path, handle } = reserved;
         const write = (text: string) =>
-          writeAll((buffer, offset, length) => handle.write(buffer, offset, length), Buffer.from(text));
+          writeAll(async (buffer, offset, length) => {
+            throwIfExportCancelled(signal);
+            return handle.write(buffer, offset, length);
+          }, Buffer.from(text));
 
         const markdown = validated.format === "markdown";
         const formatMessage = markdown ? formatMarkdownMessage : formatJsonlRecord;
         if (markdown) await write(formatMarkdownHeader(validated.chatId));
 
         let count = 0;
-        for await (const batch of telegram.iterateChatHistory(validated.chatId, validated)) {
+        for await (const batch of history) {
           await write(batch.map(formatMessage).join(""));
           count += batch.length;
         }
+        // The client drops the answer to a cancelled call, so nobody would learn where the file is.
+        throwIfExportCancelled(signal);
         await handle.close();
         return ok(JSON.stringify({ path, count, limitReached: count >= validated.limit }));
       } catch (error) {

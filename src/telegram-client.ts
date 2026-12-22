@@ -13,7 +13,12 @@ import { computeCheck } from "teleproto/Password.js";
 import { StringSession } from "teleproto/sessions/index.js";
 import { Api } from "teleproto/tl/index.js";
 import { getInputUser, getPeerId } from "teleproto/Utils.js";
-import { EXPORT_BATCH_SIZE, type ExportMessageRecord } from "./export-format.js";
+import {
+  EXPORT_BATCH_SIZE,
+  type ExportMessageRecord,
+  throwIfExportCancelled,
+  untilExportCancelled,
+} from "./export-format.js";
 import { secureSessionDir } from "./lock.js";
 import {
   describeMessageMedia,
@@ -789,7 +794,7 @@ interface DialogRead {
 /** A lookup that must stop the call instead of falling back to the raw ID. */
 class ChatLookupError extends Error {}
 
-const CLIENT_CHANGED_ERROR = "The Telegram connection changed while resolving the chat; try again.";
+const CLIENT_CHANGED_ERROR = "The Telegram connection changed during the call; try again.";
 
 /** Deliberately free of "not found" wording: callers treat only unknown-chat errors as final. */
 const DIALOG_LIST_UNFINISHED =
@@ -3334,14 +3339,35 @@ export class TelegramService {
     }
   }
 
-  /** Yield read-only history one page at a time, newest first. */
-  async *iterateChatHistory(
+  /**
+   * Yield read-only history one page at a time, newest first. An aborted `signal` ends it at once.
+   * Bound to the account connected at the moment of this call, not of the first read.
+   */
+  iterateChatHistory(
     chatId: string,
-    options: { from?: number; to?: number; limit: number },
+    options: { from?: number; to?: number; limit: number; signal?: AbortSignal },
   ): AsyncGenerator<ExportMessageRecord[], void, undefined> {
-    if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const client = this.client;
-    const peer = await client.getInputEntity(await this.resolvePeer(chatId));
+    return this.readChatHistory(this.client, chatId, options);
+  }
+
+  private async *readChatHistory(
+    client: TelegramClient | null,
+    chatId: string,
+    options: { from?: number; to?: number; limit: number; signal?: AbortSignal },
+  ): AsyncGenerator<ExportMessageRecord[], void, undefined> {
+    if (!client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    const { signal } = options;
+    throwIfExportCancelled(signal);
+    this.assertSameClient(client);
+    const peer = await untilExportCancelled(
+      this.resolvePeer(chatId).then((resolved) => {
+        throwIfExportCancelled(signal);
+        this.assertSameClient(client);
+        return client.getInputEntity(resolved);
+      }),
+      signal,
+    );
+    this.assertSameClient(client);
     if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
 
     const senderCache = new Map<string, string>();
@@ -3392,22 +3418,29 @@ export class TelegramService {
     let emitted = 0;
     while (emitted < options.limit) {
       const limit = Math.min(EXPORT_BATCH_SIZE, options.limit - emitted);
-      const result = await this.rateLimiter.execute(
-        () =>
-          client.invoke(
-            new Api.messages.GetHistory({
-              peer,
-              offsetId,
-              offsetDate,
-              addOffset: 0,
-              limit,
-              maxId: 0,
-              minId: 0,
-              hash: bigInt(0),
-            }),
-          ),
-        `exportChatHistory for ${chatId}`,
-      );
+      const request = new Api.messages.GetHistory({
+        peer,
+        offsetId,
+        offsetDate,
+        addOffset: 0,
+        limit,
+        maxId: 0,
+        minId: 0,
+        hash: bigInt(0),
+      });
+      const page = this.rateLimiter.execute(async () => {
+        // Checked on every attempt, so a retry after a flood wait does not send another request.
+        throwIfExportCancelled(signal);
+        this.assertSameClient(client);
+        try {
+          return await client.invoke(request, undefined, { abortSignal: signal });
+        } catch (error) {
+          throwIfExportCancelled(signal);
+          throw error;
+        }
+      }, `exportChatHistory for ${chatId}`);
+      const result = await untilExportCancelled(page, signal);
+      this.assertSameClient(client);
       if (!result || result instanceof Api.messages.MessagesNotModified) break;
       const rawMessages = result.messages;
       if (!rawMessages.length) break;
@@ -3427,10 +3460,14 @@ export class TelegramService {
         }
         if (!(message instanceof Api.Message)) continue;
 
+        const sender = await untilExportCancelled(resolveCachedSender(message), signal);
+        // Names come from the current client: after a relogin they would be another account's contacts.
+        this.assertSameClient(client);
+
         batch.push({
           id: message.id,
           date: new Date(date * 1000).toISOString(),
-          sender: await resolveCachedSender(message),
+          sender,
           text: message.message ?? "",
           replyTo: message.replyTo instanceof Api.MessageReplyHeader ? message.replyTo.replyToMsgId : undefined,
           media: this.extractMediaInfo(message.media),

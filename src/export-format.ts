@@ -8,6 +8,38 @@ export const DEFAULT_EXPORT_LIMIT = 1000;
 export const MAX_EXPORT_LIMIT = 10_000;
 export const EXPORT_BATCH_SIZE = 100;
 
+/**
+ * Our own error, not `signal.reason`: after a client timeout the reason says "timed out",
+ * which the rate limiter would take for a network fault and retry. A TimeoutError comes from
+ * the time budget of the `serve` daemon (src/master.ts).
+ */
+const exportCancelled = (signal: AbortSignal) =>
+  new Error(
+    signal.reason instanceof Error && signal.reason.name === "TimeoutError"
+      ? "Export stopped: it did not fit into the time allowed for one call. Use a smaller limit or a shorter from/to range."
+      : "Export cancelled by the client",
+  );
+
+export function throwIfExportCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw exportCancelled(signal);
+}
+
+/** Wait for `work`, but give up at once when the call is cancelled, e.g. in the middle of a flood wait. */
+export async function untilExportCancelled<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  let onAbort = () => {};
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(exportCancelled(signal));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export interface ExportMessageRecord {
   id: number;
   date: string;

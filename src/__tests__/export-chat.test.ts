@@ -17,6 +17,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import bigInt from "big-integer";
 import { Api } from "teleproto/tl/index.js";
@@ -84,13 +86,16 @@ type ToolResult = { isError?: boolean; content: [{ type: "text"; text: string }]
 function exportHandler(service: TelegramService) {
   const server = new McpServer({ name: "export-test", version: "1.0.0" });
   registerExportTools(server, service);
-  return (
+  const { handler } = (
     server as unknown as {
       _registeredTools: {
-        "telegram-export-chat": { handler: (input: Record<string, unknown>) => Promise<ToolResult> };
+        "telegram-export-chat": {
+          handler: (input: Record<string, unknown>, extra: { signal: AbortSignal }) => Promise<ToolResult>;
+        };
       };
     }
-  )._registeredTools["telegram-export-chat"].handler;
+  )._registeredTools["telegram-export-chat"];
+  return (input: Record<string, unknown>, signal = new AbortController().signal) => handler(input, { signal });
 }
 
 function result(response: ToolResult): { path: string; count: number; limitReached: boolean } {
@@ -560,6 +565,239 @@ it("removes non-empty partial files after history failures and allows a clean re
     count: 1,
     limitReached: false,
   });
+});
+
+it("stops at once and removes the partial file when the client cancels the call", async (t) => {
+  const { allowed, outputPath } = await testFolder(t);
+  const cancel = new AbortController();
+  const { service, client, requests } = fakeService(t, async (request) => {
+    if (request.offsetId !== 151) return history(250)(request);
+    assert.ok((await stat(outputPath)).size > 0);
+    cancel.abort();
+    // This page never arrives: only the cancellation can end the export.
+    return new Promise<never>(() => {});
+  });
+  const server = new McpServer({ name: "export-test", version: "1.0.0" });
+  registerExportTools(server, service);
+  const mcp = new Client({ name: "export-test-client", version: "1.0.0" });
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverSide), mcp.connect(clientSide)]);
+  t.after(() => mcp.close());
+  const call = { name: "telegram-export-chat", arguments: { ...CHAT, outputPath } };
+  await assert.rejects(mcp.callTool(call, undefined, { signal: cancel.signal }));
+  for (let i = 0; i < 200 && (await readdir(allowed)).length; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(await readdir(allowed), []);
+  assert.equal(requests().length, 2);
+  // teleproto sleeps and retries on its own, so it has to know about the cancellation too.
+  const [, , options] = client.invoke.mock.calls[1].arguments as unknown as [
+    unknown,
+    unknown,
+    { abortSignal: AbortSignal },
+  ];
+  assert.equal(options.abortSignal.aborted, true);
+});
+
+it("does not wait out a flood wait after a cancellation and sends nothing afterwards", async (t) => {
+  const { allowed, outputPath } = await testFolder(t);
+  const cancel = new AbortController();
+  const { service, requests } = fakeService(t, () => {
+    setTimeout(() => cancel.abort("McpError: MCP error -32001: Request timed out"), 20);
+    throw new Error("FLOOD_WAIT_1");
+  });
+  const rateLimiter = new RateLimiter({ maxRequestsPerSecond: 1000, maxRetries: 3, initialRetryDelay: 1 });
+  Object.assign(service, { rateLimiter });
+  const execute = t.mock.method(rateLimiter, "execute");
+  const response = await exportHandler(service)({ ...CHAT, outputPath }, cancel.signal);
+  assert.match(response.content[0].text, /Export cancelled by the client/);
+  assert.deepEqual(await readdir(allowed), []);
+  const limiterCall = execute.mock.calls[0].result as Promise<unknown>;
+  let settled = false;
+  const settle = () => {
+    settled = true;
+  };
+  limiterCall.then(settle, settle);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false, "the file is gone while the limiter still sleeps");
+  await assert.rejects(limiterCall, /^Error: Export cancelled by the client$/);
+  assert.equal(requests().length, 1);
+});
+
+it("does not retry a request that failed because of the cancellation", async (t) => {
+  const cancel = new AbortController();
+  const { service, requests } = fakeService(t, () => {
+    cancel.abort("McpError: MCP error -32001: Request timed out");
+    throw new Error("McpError: MCP error -32001: Request timed out");
+  });
+  const rateLimiter = new RateLimiter({ maxRequestsPerSecond: 1000, maxRetries: 3, initialRetryDelay: 1 });
+  Object.assign(service, { rateLimiter });
+  const execute = t.mock.method(rateLimiter, "execute");
+  const slots = t.mock.method(rateLimiter as unknown as { waitForSlot: () => Promise<void> }, "waitForSlot");
+  await assert.rejects(service.iterateChatHistory("@alice", { limit: 1, signal: cancel.signal }).next());
+  await assert.rejects(execute.mock.calls[0].result as Promise<unknown>, /Export cancelled by the client/);
+  assert.equal(slots.mock.callCount(), 1);
+  assert.equal(requests().length, 1);
+});
+
+it("writes nothing more after a cancellation in the middle of a write", async (t) => {
+  const { allowed, outputPath } = await testFolder(t);
+  const cancel = new AbortController();
+  const probe = await open(join(allowed, "probe"), "wx");
+  const prototype = Object.getPrototypeOf(probe);
+  const fileWrite = probe.write;
+  await probe.close();
+  await rm(join(allowed, "probe"));
+  // The disk takes one byte at a time, so the rest of the page needs another write.
+  const write = t.mock.method(prototype, "write", async function (this: FileHandle, buffer: Buffer, offset: number) {
+    const written = await fileWrite.call(this, buffer, offset, 1);
+    cancel.abort();
+    return written;
+  });
+  const { service } = fakeService(t, history(5));
+  const response = await exportHandler(service)({ ...CHAT, outputPath }, cancel.signal);
+  assert.match(response.content[0].text, /Export cancelled by the client/);
+  assert.equal(write.mock.callCount(), 1);
+  assert.deepEqual(await readdir(allowed), []);
+});
+
+it("creates no file when the call is cancelled before the export starts", async (t) => {
+  const { allowed } = await testFolder(t);
+  const { service, client, connect } = fakeService(t, history(1));
+  // The forbidden path shows the order: the cancellation is reported before any file is opened.
+  const forbidden = join(dirname(allowed), "outside.jsonl");
+  const response = await exportHandler(service)({ ...CHAT, outputPath: forbidden }, AbortSignal.abort());
+  assert.match(response.content[0].text, /Export cancelled by the client/);
+  assert.equal(connect.mock.callCount(), 0);
+  assert.equal(client.getInputEntity.mock.callCount(), 0);
+  assert.deepEqual(await readdir(allowed), []);
+});
+
+it("creates no file when the call is cancelled while connecting", async (t) => {
+  const { allowed } = await testFolder(t);
+  const cancel = new AbortController();
+  const { service, connect } = fakeService(t, history(1));
+  connect.mock.mockImplementation(async () => {
+    cancel.abort();
+    return true;
+  });
+  const forbidden = join(dirname(allowed), "outside.jsonl");
+  const response = await exportHandler(service)({ ...CHAT, outputPath: forbidden }, cancel.signal);
+  assert.match(response.content[0].text, /Export cancelled by the client/);
+});
+
+it("ends with advice when the time allowed for the call runs out", async (t) => {
+  const { allowed, outputPath } = await testFolder(t);
+  const budget = new AbortController();
+  const { service, requests } = fakeService(t, async (request) => {
+    if (!request.offsetId) return history(250)(request);
+    assert.ok((await stat(outputPath)).size > 0);
+    budget.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    return new Promise<never>(() => {});
+  });
+  const response = await exportHandler(service)({ ...CHAT, outputPath }, budget.signal);
+  assert.equal(response.isError, true);
+  assert.match(response.content[0].text, /time allowed for one call\. Use a smaller limit/);
+  assert.equal(requests().length, 2);
+  assert.deepEqual(await readdir(allowed), []);
+});
+
+function otherAccount(t: TestContext) {
+  const ask = () => t.mock.fn(async () => new Api.User({ id: ALICE_ID, firstName: "Contact on B" }));
+  return { getInputEntity: ask(), getEntity: ask(), getMe: ask(), invoke: ask() };
+}
+
+for (const [moment, messages] of [
+  ["a page with an unknown sender", [message(1, { message: "From A" })]],
+  ["an empty page", []],
+] as const) {
+  it(`fails without asking the new account when the account changes during ${moment}`, async (t) => {
+    const { allowed, outputPath } = await testFolder(t);
+    const other = otherAccount(t);
+    const { service } = fakeService(t, () => {
+      Object.assign(service, { client: other });
+      return page([...messages], []);
+    });
+    const response = await exportHandler(service)({ ...CHAT, outputPath, limit: 1 });
+    assert.equal(response.isError, true);
+    assert.match(response.content[0].text, /connection changed during the call/);
+    for (const method of Object.values(other)) assert.equal(method.mock.callCount(), 0);
+    assert.deepEqual(await readdir(allowed), []);
+  });
+}
+
+it("fails when the account changes while a sender name is looked up", async (t) => {
+  const { allowed, outputPath } = await testFolder(t);
+  const { service, client } = fakeService(t, () => page([message(1)], []));
+  client.getEntity.mock.mockImplementation(async () => {
+    Object.assign(service, { client: otherAccount(t) });
+    return ALICE;
+  });
+  const response = await exportHandler(service)({ ...CHAT, outputPath, limit: 1 });
+  assert.match(response.content[0].text, /connection changed during the call/);
+  assert.deepEqual(await readdir(allowed), []);
+});
+
+it("does not export from another account when it is connected while the file is created", async (t) => {
+  const { allowed, outputPath } = await testFolder(t);
+  const probe = await open(join(allowed, "probe"), "wx");
+  const prototype = Object.getPrototypeOf(probe);
+  const fileWrite = probe.write;
+  await probe.close();
+  await rm(join(allowed, "probe"));
+  const other = otherAccount(t);
+  const { service, requests } = fakeService(t, history(1));
+  // The Markdown header is the first write, before any request to Telegram.
+  t.mock.method(prototype, "write", async function (this: FileHandle, buffer: Buffer, offset: number, length: number) {
+    Object.assign(service, { client: other });
+    return fileWrite.call(this, buffer, offset, length);
+  });
+  const response = await exportHandler(service)({ ...CHAT, format: "markdown", outputPath });
+  assert.match(response.content[0].text, /connection changed during the call/);
+  assert.equal(requests().length, 0);
+  for (const method of Object.values(other)) assert.equal(method.mock.callCount(), 0);
+  assert.deepEqual(await readdir(allowed), []);
+});
+
+it("does not repeat a request after a flood wait when the account has changed", async (t) => {
+  const { service, requests } = fakeService(t, () => {
+    Object.assign(service, { client: {} });
+    throw new Error("FLOOD_WAIT_0");
+  });
+  Object.assign(service, { rateLimiter: new RateLimiter({ maxRequestsPerSecond: 1000, maxRetries: 3 }) });
+  await assert.rejects(service.iterateChatHistory("@alice", { limit: 1 }).next(), /connection changed during the call/);
+  assert.equal(requests().length, 1);
+});
+
+it("removes a complete file when the call is cancelled while the last page is being written", async (t) => {
+  const { allowed, outputPath } = await testFolder(t);
+  const cancel = new AbortController();
+  const probe = await open(join(allowed, "probe"), "wx");
+  const prototype = Object.getPrototypeOf(probe);
+  const fileWrite = probe.write;
+  await probe.close();
+  await rm(join(allowed, "probe"));
+  t.mock.method(prototype, "write", async function (this: FileHandle, buffer: Buffer, offset: number, length: number) {
+    const written = await fileWrite.call(this, buffer, offset, length);
+    cancel.abort();
+    return written;
+  });
+  const { service } = fakeService(t, history(5));
+  const response = await exportHandler(service)({ ...CHAT, outputPath, limit: 5 }, cancel.signal);
+  assert.equal(response.isError, true);
+  assert.deepEqual(await readdir(allowed), []);
+});
+
+it("removes a complete file when the call is cancelled during the last page", async (t) => {
+  const { allowed, outputPath } = await testFolder(t);
+  const cancel = new AbortController();
+  const { service } = fakeService(t, (request) => {
+    if (request.offsetId === 1) cancel.abort();
+    return history(5)(request);
+  });
+  const response = await exportHandler(service)({ ...CHAT, outputPath }, cancel.signal);
+  assert.equal(response.isError, true);
+  assert.deepEqual(await readdir(allowed), []);
 });
 
 it("never writes to, truncates or removes a file that replaced the reservation", async (t) => {

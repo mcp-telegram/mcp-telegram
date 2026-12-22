@@ -570,6 +570,20 @@ export const NO_REPLIES_TEXT =
 export const NO_DISCUSSION_TEXT =
   "No discussion thread: comments are not enabled for this post, or there is no post with this ID.";
 
+/** Outcome of getMessageLink: a chat without links and an unknown message are answers, not failures. */
+export type MessageLinkResult = { status: "ok"; link: string } | { status: "no_links" } | { status: "no_message" };
+
+/** Tool text for a getMessageLink outcome; shared by the stdio and hosted tool handlers. */
+export function messageLinkText(result: MessageLinkResult): string {
+  if (result.status === "no_links") {
+    return "No link: Telegram has message links only in channels and supergroups, not in private chats and basic groups.";
+  }
+  if (result.status === "no_message") {
+    return "No link: this chat has no message with this ID. It may have been deleted, or the ID may come from another chat.";
+  }
+  return result.link;
+}
+
 /** Tool text when the message to transcribe has no voice in it. */
 export const NOT_A_VOICE_TEXT = "Nothing to transcribe: this message is not a voice or video note.";
 
@@ -605,18 +619,6 @@ function findDialogEntityById(dialogs: { entity?: ChatEntity }[], chatId: string
   }
   const sameNumber = entities.filter((e) => e.id.toString() === chatId);
   return sameNumber.find((e) => e instanceof Api.User) ?? sameNumber[0];
-}
-
-/**
- * Whether an entity teleproto returned for a numeric ID really is that ID (same rules as
- * findDialogEntityById). teleproto can answer an ID it does not know by display name from its
- * session; such an answer must never stand in for the chat the caller meant.
- */
-function entityMatchesNumericId(entity: unknown, chatId: string): boolean {
-  const e = entity as ChatEntity | undefined;
-  if (!e?.id) return false;
-  if (chatId.startsWith("-")) return !(e instanceof Api.User) && markedPeerId(e) === chatId;
-  return e.id.toString() === chatId;
 }
 
 const FLOOD_RE = /FLOOD|wait of \d+ seconds/i;
@@ -898,6 +900,12 @@ export class TelegramService {
   private rateLimiter = new RateLimiter();
   private lastTypingAt = new Map<string, number>();
   private entityCache = new Map<string, ChatEntity>();
+  /**
+   * Until when searchChats answers without descriptions (see addChatDescriptions). Kept per client,
+   * so it never reaches another account; a reconnect forgets it at the cost of a refused request
+   * (one per search running at that moment).
+   */
+  private descriptionsPausedUntil = new WeakMap<TelegramClient, number>();
   /** Dialog entities read up to DIALOG_SCAN_LIMIT deep, for the client that read them. */
   private dialogIndex: { client: TelegramClient; builtAt: number; entities: ChatEntity[] } | null = null;
   /** The current deeper dialog read, shared by parallel lookups on the same client. */
@@ -2532,18 +2540,26 @@ export class TelegramService {
     }, `getReplies for ${messageId} in ${chatId}`);
   }
 
-  async getMessageLink(chatId: string, messageId: number, thread = false): Promise<string> {
+  /** Link to a message, or why there is none (see MessageLinkResult). */
+  async getMessageLink(chatId: string, messageId: number, thread = false): Promise<MessageLinkResult> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
       const entity = await this.resolveChat(chatId);
+      if (entity instanceof Api.User || entity instanceof Api.Chat) return { status: "no_links" };
       if (!(entity instanceof Api.Channel)) {
         throw new Error("Message links are only available for channels and supergroups");
       }
-      const result = await this.client?.invoke(
-        new Api.channels.ExportMessageLink({ channel: entity, id: messageId, thread }),
-      );
+      let result: Api.ExportedMessageLink | undefined;
+      try {
+        result = await this.client?.invoke(
+          new Api.channels.ExportMessageLink({ channel: entity, id: messageId, thread }),
+        );
+      } catch (e) {
+        if (rpcCode(e) === "MESSAGE_ID_INVALID") return { status: "no_message" };
+        throw e;
+      }
       if (!result) throw new Error("Failed to export message link");
-      return result.link;
+      return { status: "ok", link: result.link };
     }, `getMessageLink for ${messageId} in ${chatId}`);
   }
 
@@ -3244,7 +3260,9 @@ export class TelegramService {
     }>
   > {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const result = await this.client.invoke(new Api.contacts.Search({ q: query, limit }));
+    const client = this.client;
+    const result = await client.invoke(new Api.contacts.Search({ q: query, limit }));
+    this.assertSameClient(client);
     const chats: Array<{
       id: string;
       name: string;
@@ -3283,30 +3301,75 @@ export class TelegramService {
       }
     }
 
-    // Enrich channels/groups with description and accurate members count
+    await this.addChatDescriptions(client, chats, new Map(result.chats.map((c) => [markedPeerId(c), c])));
+
+    return chats;
+  }
+
+  /**
+   * Add descriptions and exact member counts to found channels and groups. They are a bonus:
+   * Telegram limits these requests (about 40 in a row, then a 30 s wait), and teleproto would
+   * sleep through that wait with the search result already in hand. So a flood wait ends the
+   * enrichment at once and pauses it until the wait is over; the search answers without it.
+   */
+  private async addChatDescriptions(
+    client: TelegramClient,
+    chats: { id: string; type: string; membersCount?: number; description?: string }[],
+    found: Map<string, Api.TypeChat>,
+  ): Promise<void> {
+    const noSleep = { floodSleepThreshold: 0 };
+    // Another account may sign in, or a parallel search may meet the limit, during any await.
+    const stopped = () => this.client !== client || Date.now() < (this.descriptionsPausedUntil.get(client) ?? 0);
     for (const chat of chats) {
       if (chat.type === "private") continue;
+      if (stopped()) return;
+      const entity = found.get(chat.id);
       try {
-        const entity = await this.client.getEntity(chat.id);
-        if (!entityMatchesNumericId(entity, chat.id)) continue;
         if (entity instanceof Api.Channel) {
-          const full = await this.client.invoke(new Api.channels.GetFullChannel({ channel: entity }));
+          const channel = await this.knownInputChannel(client, entity);
+          if (!channel) continue;
+          if (stopped()) return;
+          const full = await client.invoke(new Api.channels.GetFullChannel({ channel }), undefined, noSleep);
           if (full.fullChat instanceof Api.ChannelFull) {
             chat.description = full.fullChat.about || undefined;
             chat.membersCount = full.fullChat.participantsCount ?? chat.membersCount;
           }
         } else if (entity instanceof Api.Chat) {
-          const full = await this.client.invoke(new Api.messages.GetFullChat({ chatId: entity.id }));
+          const full = await client.invoke(new Api.messages.GetFullChat({ chatId: entity.id }), undefined, noSleep);
           if (full.fullChat instanceof Api.ChatFull) {
             chat.description = full.fullChat.about || undefined;
           }
         }
-      } catch {
-        // Skip enrichment on error (private channels, etc.)
+      } catch (e) {
+        const seconds = (e as { seconds?: unknown })?.seconds;
+        if (typeof seconds === "number") {
+          // A parallel search may already have been told to wait longer.
+          const known = this.descriptionsPausedUntil.get(client) ?? 0;
+          this.descriptionsPausedUntil.set(client, Math.max(known, Date.now() + seconds * 1000));
+          return;
+        }
+        // Anything else concerns this chat only (private channels, etc.): go on without it.
       }
     }
+  }
 
-    return chats;
+  /**
+   * The input channel of a found channel, without any request: from the entity itself or, when it
+   * is partial (min, no access hash), from teleproto's cache for exactly this ID. Left to
+   * teleproto, a partial entity is looked up again: with a request that may sleep through a
+   * flood wait, or by display name, which can answer with another channel.
+   */
+  private async knownInputChannel(
+    client: TelegramClient,
+    entity: Api.Channel,
+  ): Promise<Api.TypeInputChannel | undefined> {
+    if (!entity.min && entity.accessHash) {
+      return new Api.InputChannel({ channelId: entity.id, accessHash: entity.accessHash });
+    }
+    const peer = await this.cachedInputPeer(client, "channel", entity.id.toString());
+    return peer instanceof Api.InputPeerChannel
+      ? new Api.InputChannel({ channelId: peer.channelId, accessHash: peer.accessHash })
+      : undefined;
   }
 
   async searchGlobal(

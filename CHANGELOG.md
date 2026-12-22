@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.51.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.51.0...v1.51.1) (2026-12-22)
+
+
+### Fixed
+
+* **tools:** report messages without replies, discussion or voice as results ([#167](https://github.com/mcp-telegram/mcp-telegram/issues/167)) ([0f977af](https://github.com/mcp-telegram/mcp-telegram/commit/0f977afe7b074a6119595e9934e30a328c9ffd0a))
+
 ## [1.51.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.50.1...v1.51.0) (2026-12-21)
 
 

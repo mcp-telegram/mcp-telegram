@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { TelegramService } from "../telegram-client.js";
+import { NOT_A_VOICE_TEXT, type TelegramService } from "../telegram-client.js";
 import { fail, ok, READ_ONLY, requireConnection, WRITE } from "./shared.js";
 
 export function registerTranscribeTools(server: McpServer, telegram: TelegramService) {
@@ -20,6 +20,7 @@ export function registerTranscribeTools(server: McpServer, telegram: TelegramSer
       if (err) return fail(new Error(err));
       try {
         const result = await telegram.transcribeAudio(chatId, messageId);
+        if (!result) return ok(NOT_A_VOICE_TEXT);
         const trialInfo =
           result.trialRemainsNum !== undefined
             ? `\nTrial remaining: ${result.trialRemainsNum} free transcription(s)`
@@ -54,6 +55,7 @@ export function registerTranscribeTools(server: McpServer, telegram: TelegramSer
       if (err) return fail(new Error(err));
       try {
         const result = await telegram.transcribeAudio(chatId, messageId);
+        if (!result) return ok(NOT_A_VOICE_TEXT);
         const trialInfo =
           result.trialRemainsNum !== undefined
             ? `\nTrial remaining: ${result.trialRemainsNum} free transcription(s)`

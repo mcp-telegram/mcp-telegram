@@ -3,7 +3,15 @@ import { describe, it } from "node:test";
 import bigInt from "big-integer";
 import { Api } from "teleproto/tl/index.js";
 import { RateLimiter } from "../rate-limiter.js";
-import { joinChatText, TelegramService } from "../telegram-client.js";
+import {
+  joinChatText,
+  NO_DISCUSSION_TEXT,
+  NO_REPLIES_TEXT,
+  NOT_A_VOICE_TEXT,
+  TelegramService,
+} from "../telegram-client.js";
+import { registerMessageTools } from "../tools/messages.js";
+import { registerTranscribeTools } from "../tools/transcribe.js";
 
 /**
  * Telegram answers some questions with an RPC error. Production logs (Dec 2026) showed them
@@ -219,4 +227,104 @@ describe("RateLimiter and BOT_RESPONSE_TIMEOUT", () => {
     );
     assert.strictEqual(calls, 2);
   });
+});
+
+const inputChannel = new Api.InputPeerChannel({ channelId: bigInt(777), accessHash: bigInt(1) });
+const inputUser = new Api.InputPeerUser({ userId: bigInt(9), accessHash: bigInt(1) });
+const inputChat = new Api.InputPeerChat({ chatId: bigInt(5) });
+
+/** A service whose chat is `peer` and whose requests all fail with `code`. */
+function failingService(code: string, peer: Api.TypeInputPeer = inputChannel) {
+  const requests: unknown[] = [];
+  const service = makeService({
+    getInputEntity: async () => peer,
+    invoke: async (req: unknown) => {
+      requests.push(req);
+      throw rpcError(code);
+    },
+  });
+  return { service, requests };
+}
+
+describe("getReplies on a message without a reply thread", () => {
+  for (const code of ["MSG_ID_INVALID", "TOPIC_ID_INVALID"]) {
+    it(`returns no replies on ${code}, asking once`, async () => {
+      const { service, requests } = failingService(code);
+      assert.deepStrictEqual(await service.getReplies("@test", 1), []);
+      assert.strictEqual(requests.length, 1);
+      assert.ok(requests[0] instanceof Api.messages.GetReplies);
+    });
+  }
+
+  it("returns no replies on PEER_ID_INVALID in a private chat and Saved Messages", async () => {
+    for (const peer of [inputUser, new Api.InputPeerSelf()]) {
+      assert.deepStrictEqual(await failingService("PEER_ID_INVALID", peer).service.getReplies("@test", 1), []);
+    }
+  });
+
+  it("still fails on PEER_ID_INVALID for a channel or a basic group and on other errors", async () => {
+    for (const peer of [inputChannel, inputChat]) {
+      await assert.rejects(failingService("PEER_ID_INVALID", peer).service.getReplies("@test", 1), /PEER_ID_INVALID/);
+    }
+    await assert.rejects(failingService("CHANNEL_PRIVATE").service.getReplies("@test", 1), /CHANNEL_PRIVATE/);
+  });
+});
+
+describe("getDiscussionMessage on a post without a discussion thread", () => {
+  it("returns null on MSG_ID_INVALID", async () => {
+    assert.strictEqual(await failingService("MSG_ID_INVALID").service.getDiscussionMessage("@test", 1), null);
+  });
+
+  it("still fails on other errors", async () => {
+    await assert.rejects(failingService("CHANNEL_PRIVATE").service.getDiscussionMessage("@test", 1), /CHANNEL_PRIVATE/);
+  });
+});
+
+describe("transcribeAudio on a message without a voice", () => {
+  it("returns null on MSG_VOICE_MISSING", async () => {
+    assert.strictEqual(await failingService("MSG_VOICE_MISSING").service.transcribeAudio("@test", 1), null);
+  });
+
+  it("still fails on other errors", async () => {
+    for (const code of ["TRANSCRIPTION_FAILED", "MSG_ID_INVALID", "PREMIUM_ACCOUNT_REQUIRED"]) {
+      await assert.rejects(failingService(code).service.transcribeAudio("@test", 1), new RegExp(code));
+    }
+  });
+});
+
+describe("tools answer with a text instead of an error", () => {
+  type Result = { isError?: boolean; content: { text: string }[] };
+  type Handler = (args: Record<string, unknown>) => Promise<Result>;
+
+  async function call(tool: string, code: string): Promise<Result> {
+    const { service } = failingService(code);
+    (service as unknown as { ensureConnected: () => Promise<boolean> }).ensureConnected = async () => true;
+    const handlers = new Map<string, Handler>();
+    const server = { registerTool: (name: string, _config: unknown, handler: Handler) => handlers.set(name, handler) };
+    registerMessageTools(server as never, service);
+    registerTranscribeTools(server as never, service);
+    const handler = handlers.get(tool);
+    assert.ok(handler, `${tool} is not registered`);
+    return handler({ chatId: "@test", messageId: 1, limit: 20 });
+  }
+
+  const cases: [tool: string, code: string, text: string][] = [
+    ["telegram-get-replies", "MSG_ID_INVALID", NO_REPLIES_TEXT],
+    ["telegram-get-discussion-message", "MSG_ID_INVALID", NO_DISCUSSION_TEXT],
+    ["telegram-transcribe-audio", "MSG_VOICE_MISSING", NOT_A_VOICE_TEXT],
+    ["telegram-get-transcription", "MSG_VOICE_MISSING", NOT_A_VOICE_TEXT],
+  ];
+  for (const [tool, code, text] of cases) {
+    it(`${tool} on ${code}`, async () => {
+      const result = await call(tool, code);
+      assert.ok(!result.isError);
+      assert.strictEqual(result.content[0].text, text);
+    });
+
+    it(`${tool} still reports CHANNEL_PRIVATE as an error`, async () => {
+      const result = await call(tool, "CHANNEL_PRIVATE");
+      assert.strictEqual(result.isError, true);
+      assert.match(result.content[0].text, /CHANNEL_PRIVATE/);
+    });
+  }
 });

@@ -1,6 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { BOT_RESPONSE_TIMEOUT_TEXT, type TelegramService } from "../telegram-client.js";
+import {
+  BOT_RESPONSE_TIMEOUT_TEXT,
+  NO_DISCUSSION_TEXT,
+  NO_REPLIES_TEXT,
+  type TelegramService,
+} from "../telegram-client.js";
 import {
   checkMessageLength,
   DESTRUCTIVE,
@@ -370,7 +375,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
               `[#${m.id}] [${m.date}] ${oneLine(m.sender)}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`,
           )
           .join("\n\n");
-        return ok(text || "No replies");
+        return ok(text || NO_REPLIES_TEXT);
       } catch (e) {
         return fail(e);
       }
@@ -801,7 +806,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
       if (err) return fail(new Error(err));
       try {
         const result = await telegram.getDiscussionMessage(chatId, messageId);
-        return ok(JSON.stringify(result));
+        return ok(result ? JSON.stringify(result) : NO_DISCUSSION_TEXT);
       } catch (e) {
         return fail(e);
       }

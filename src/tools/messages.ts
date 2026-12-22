@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
   BOT_RESPONSE_TIMEOUT_TEXT,
+  deleteMessagesText,
   messageLinkText,
   NO_DISCUSSION_TEXT,
   NO_REPLIES_TEXT,
@@ -233,8 +234,8 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
       if (err) return fail(new Error(err));
 
       try {
-        await telegram.deleteMessages(chatId, messageIds);
-        return ok(`Deleted ${messageIds.length} message(s) in ${chatId}`);
+        const result = await telegram.deleteMessages(chatId, messageIds);
+        return ok(deleteMessagesText(result, chatId));
       } catch (e) {
         return fail(e);
       }

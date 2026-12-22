@@ -6,9 +6,9 @@ import { describe, it } from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import bigInt from "big-integer";
-import { RPCError } from "telegram/errors/RPCBaseErrors.js";
-import { FileMigrateError, FloodWaitError } from "telegram/errors/RPCErrorList.js";
-import { Api } from "telegram/tl/index.js";
+import { RPCError } from "teleproto/errors/RPCBaseErrors.js";
+import { FileMigrateError, FloodWaitError } from "teleproto/errors/RPCErrorList.js";
+import { Api } from "teleproto/tl/index.js";
 import {
   BIG_FILE_THRESHOLD_BYTES,
   isUploadedFile,

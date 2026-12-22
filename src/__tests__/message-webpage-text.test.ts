@@ -1,7 +1,8 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { BinaryReader } from "teleproto/extensions/BinaryReader.js";
+import { Api } from "teleproto/tl/index.js";
 import { TelegramService } from "../telegram-client.js";
 import { summarizeQuickReplyMessage, summarizeUpdatesDifference } from "../telegram-helpers.js";
 import { formatMedia } from "../tools/shared.js";
@@ -160,5 +161,22 @@ describe("Instant View text in message lists", () => {
     assert.strictEqual(quickReply?.text, "");
     assert.deepStrictEqual(quickReply?.webpage, { title: "Call transcript", text: PAGE_TEXT });
     assert.strictEqual(summarizeQuickReplyMessage(makeWebPageMessage("hi"))?.webpage, undefined);
+  });
+});
+
+describe("Instant View ordered lists without item numbers", () => {
+  it("numbers items from the list start instead of printing null", () => {
+    const list = new Api.PageBlockOrderedList({
+      start: 3,
+      items: [
+        new Api.PageListOrderedItemText({ text: new Api.TextPlain({ text: "Step" }) } as never),
+        new Api.PageListOrderedItemText({ text: new Api.TextPlain({ text: "Next" }), num: "b)" } as never),
+      ],
+    } as never);
+    // Serialize and read back: a missing optional field comes back as null, not undefined.
+    const roundTrip = new BinaryReader(list.getBytes()).tgReadObject() as Api.PageBlockOrderedList;
+    const message = makeWebPageMessage("", makePage([roundTrip]));
+    const summary = summarizeInstantView(message.media);
+    assert.strictEqual(summary?.text, "3. Step\nb) Next");
   });
 });

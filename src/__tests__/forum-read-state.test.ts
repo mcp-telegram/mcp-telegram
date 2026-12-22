@@ -1,7 +1,8 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
+import { getInputPeer } from "teleproto/Utils.js";
 import { TelegramService } from "../telegram-client.js";
 
 interface Internals {
@@ -79,18 +80,19 @@ function makeService(opts: {
   const internals = service as unknown as Internals;
   internals.client = {
     getEntity: async () => opts.entity,
+    getInputEntity: async () => getInputPeer(opts.entity),
     getDialogs: async () => opts.dialogs ?? [],
     markAsRead: async () => {
       calls.push({ kind: "readHistory" });
       return true;
     },
     invoke: async (req: unknown) => {
-      if (req instanceof Api.channels.GetForumTopics) {
+      if (req instanceof Api.messages.GetForumTopics) {
         calls.push({
           kind: "getTopics",
           detail: { offsetTopic: req.offsetTopic, offsetId: req.offsetId, offsetDate: req.offsetDate },
         });
-        if (opts.topicsError) throw new Error(opts.topicsError);
+        if (opts.topicsError) throw Object.assign(new Error(opts.topicsError), { errorMessage: opts.topicsError });
         if (opts.topicList) {
           const { topics, pageLimit } = opts.topicList;
           const from = req.offsetTopic ? topics.findIndex((t) => t.id === req.offsetTopic) + 1 : 0;
@@ -206,7 +208,8 @@ describe("forum topic cursor", () => {
 describe("getUnreadDialogs in forums", () => {
   function dialog(entity: Api.Channel, unreadCount: number) {
     return {
-      id: bigInt(-1000000000000 - entity.id.toJSNumber()),
+      // teleproto's Dialog.id: getPeerId marks a channel as the string "-100" + id
+      id: bigInt(`-100${entity.id.toString()}`),
       title: entity.title,
       entity,
       unreadCount,
@@ -250,6 +253,22 @@ describe("getUnreadDialogs in forums", () => {
     const { service } = makeService({ entity: forum, dialogs: [dialog(forum, 0)], topicsError: "CHANNEL_PRIVATE" });
 
     assert.deepStrictEqual(await service.getUnreadDialogs(5), []);
+  });
+
+  it("keeps the chat counter of a forum Telegram returns no topics for", async () => {
+    // getForumTopics answers [] on CHANNEL_FORUM_MISSING; that must not hide unread messages (review r1).
+    const forum = makeChannel(1, true);
+    const { service } = makeService({
+      entity: forum,
+      dialogs: [dialog(forum, 5)],
+      topicsError: "CHANNEL_FORUM_MISSING",
+    });
+
+    const unread = await service.getUnreadDialogs(5);
+
+    assert.strictEqual(unread.length, 1);
+    assert.strictEqual(unread[0].unreadCount, 5);
+    assert.strictEqual(unread[0].forum, true);
   });
 });
 

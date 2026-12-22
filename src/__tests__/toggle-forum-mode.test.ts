@@ -1,13 +1,16 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { TelegramService } from "../telegram-client.js";
 
-function makeService(entity: unknown, invocations: unknown[]): TelegramService {
+function makeService(entity: unknown, invocations: unknown[], fresh: unknown = entity): TelegramService {
   const fakeClient = {
     invoke: async (req: unknown) => {
       invocations.push(req);
+      // toggleForumMode re-reads the channel; answer with `fresh` (the current server state).
+      if (req instanceof Api.channels.GetChannels)
+        return new Api.messages.Chats({ chats: fresh ? [fresh as Api.Channel] : [] });
       return undefined;
     },
   };
@@ -41,6 +44,77 @@ describe("TelegramService.toggleForumMode", () => {
     const call = invocations.find((r) => r instanceof Api.channels.ToggleForum) as Api.channels.ToggleForum | undefined;
     assert.ok(call, "ToggleForum was invoked");
     assert.strictEqual(call.enabled, true);
+  });
+
+  it("keeps the group's tabs and sidebar layout instead of resetting it", async () => {
+    const forum = new Api.Channel({
+      id: bigInt(44444),
+      title: "forum",
+      photo: new Api.ChatPhotoEmpty(),
+      date: 0,
+      accessHash: bigInt(1),
+      megagroup: true,
+      forum: true,
+      forumTabs: true,
+    } as ConstructorParameters<typeof Api.Channel>[0]);
+    const invocations: unknown[] = [];
+    const service = makeService(forum, invocations);
+
+    await service.toggleForumMode("44444", true);
+
+    const call = invocations.find((r) => r instanceof Api.channels.ToggleForum) as Api.channels.ToggleForum | undefined;
+    assert.ok(call);
+    assert.strictEqual(call.tabs, true);
+    assert.strictEqual(call.sidebar, false);
+  });
+
+  it("reads the layout fresh from the server, not from a stale cached entity", async () => {
+    const base = { title: "forum", photo: new Api.ChatPhotoEmpty(), date: 0, accessHash: bigInt(1) };
+    const cached = new Api.Channel({ id: bigInt(55555), ...base, megagroup: true, forum: true } as never);
+    const current = new Api.Channel({
+      id: bigInt(55555),
+      ...base,
+      megagroup: true,
+      forum: true,
+      forumTabs: true,
+      forumSidebar: true,
+    } as never);
+    const invocations: unknown[] = [];
+    const service = new TelegramService(1, "hash");
+    const internals = service as unknown as {
+      client: unknown;
+      connected: boolean;
+      resolveChat: (id: string) => Promise<unknown>;
+    };
+    internals.client = {
+      invoke: async (req: unknown) => {
+        invocations.push(req);
+        return req instanceof Api.channels.GetChannels ? new Api.messages.Chats({ chats: [current] }) : undefined;
+      },
+    };
+    internals.connected = true;
+    internals.resolveChat = async () => cached;
+
+    await service.toggleForumMode("55555", true);
+
+    const call = invocations.find((r) => r instanceof Api.channels.ToggleForum) as Api.channels.ToggleForum;
+    assert.strictEqual(call.tabs, true);
+    assert.strictEqual(call.sidebar, true);
+  });
+
+  it("refuses to write a layout it could not read fresh", async () => {
+    const megagroup = new Api.Channel({
+      id: bigInt(66666),
+      title: "forum",
+      photo: new Api.ChatPhotoEmpty(),
+      date: 0,
+      accessHash: bigInt(1),
+      megagroup: true,
+    } as never);
+    const invocations: unknown[] = [];
+    const service = makeService(megagroup, invocations, null);
+    await assert.rejects(service.toggleForumMode("66666", true), /current forum layout/);
+    assert.ok(!invocations.some((r) => r instanceof Api.channels.ToggleForum));
   });
 
   it("invokes channels.ToggleForum with enabled=false", async () => {

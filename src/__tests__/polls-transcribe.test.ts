@@ -1,7 +1,8 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { BinaryReader } from "teleproto/extensions/BinaryReader.js";
+import { Api } from "teleproto/tl/index.js";
 import { extractPeerId, extractPollMediaFromUpdates, summarizePoll, TelegramService } from "../telegram-client.js";
 
 // ─── Mock helpers ─────────────────────────────────────────────────────────────
@@ -33,6 +34,16 @@ function makeService(
   internals.client = fakeClient;
   internals.connected = true;
   return service;
+}
+
+function pollMessage(poll: Api.Poll): Api.Message {
+  return new Api.Message({
+    id: 42,
+    peerId: new Api.PeerChannel({ channelId: bigInt(100) }),
+    date: 0,
+    media: new Api.MessageMediaPoll({ poll }),
+    message: "",
+  } as ConstructorParameters<typeof Api.Message>[0]);
 }
 
 // Build minimal poll objects for testing
@@ -222,12 +233,12 @@ describe("extractPeerId", () => {
 
   it("extracts chatId for PeerChat", () => {
     const peer = new Api.PeerChat({ chatId: bigInt(456) });
-    assert.strictEqual(extractPeerId(peer), "456");
+    assert.strictEqual(extractPeerId(peer), "-456");
   });
 
   it("extracts channelId for PeerChannel", () => {
     const peer = new Api.PeerChannel({ channelId: bigInt(789) });
-    assert.strictEqual(extractPeerId(peer), "789");
+    assert.strictEqual(extractPeerId(peer), "-100789");
   });
 });
 
@@ -245,7 +256,11 @@ describe("TelegramService.sendPollVote", () => {
       date: 0,
       seq: 0,
     });
-    const service = makeService(invocations, () => updates);
+    const service = makeService(
+      invocations,
+      () => updates,
+      () => [pollMessage(poll)],
+    );
     const result = await service.sendPollVote("@chat", 42, [0]);
     assert.strictEqual(result.totalVoters, 1);
     assert.deepStrictEqual(result.chosenLabels, ["Yes"]);
@@ -265,12 +280,309 @@ describe("TelegramService.sendPollVote", () => {
       date: 0,
       seq: 0,
     });
-    const service = makeService(invocations, () => updates);
+    const service = makeService(
+      invocations,
+      () => updates,
+      () => [pollMessage(makePoll({}))],
+    );
     const result = await service.sendPollVote("@chat", 10, []);
     assert.strictEqual(result.isRetracted, true);
     assert.deepStrictEqual(result.chosenLabels, []);
     const req = invocations[0] as { className: string; options: unknown[] };
     assert.strictEqual(req.options.length, 0);
+  });
+});
+
+describe("poll options are the poll's own bytes, not positions", () => {
+  // Answer B sits first but carries option 0x01; A carries 0x00 (a shuffled or third-party poll).
+  const shuffled = new Api.Poll({
+    id: bigInt(7),
+    question: new Api.TextWithEntities({ text: "Pick", entities: [] }),
+    answers: [
+      new Api.PollAnswer({ text: new Api.TextWithEntities({ text: "B", entities: [] }), option: Buffer.from([1]) }),
+      new Api.PollAnswer({ text: new Api.TextWithEntities({ text: "A", entities: [] }), option: Buffer.from([0]) }),
+    ],
+    hash: bigInt(0),
+  } as ConstructorParameters<typeof Api.Poll>[0]);
+
+  it("votes for the answer shown at that position", async () => {
+    const invocations: unknown[] = [];
+    const empty = new Api.Updates({ updates: [], users: [], chats: [], date: 0, seq: 0 });
+    const service = makeService(
+      invocations,
+      () => empty,
+      () => [pollMessage(shuffled)],
+    );
+    const result = await service.sendPollVote("@chat", 42, [0]);
+    const req = invocations.at(-1) as { options: Buffer[] };
+    assert.deepStrictEqual(
+      req.options.map((o) => Buffer.from(o).toString("hex")),
+      ["01"],
+    );
+    assert.deepStrictEqual(result.chosenLabels, ["B"]);
+  });
+
+  it("keeps the first choice when the vote is retried after a timeout", async () => {
+    // The retry must not re-read the poll: here a reshuffled C, A, B would turn position 0 into C.
+    const reshuffled = new Api.Poll({
+      id: bigInt(7),
+      question: new Api.TextWithEntities({ text: "Pick", entities: [] }),
+      answers: [
+        new Api.PollAnswer({ text: new Api.TextWithEntities({ text: "C", entities: [] }), option: Buffer.from([2]) }),
+        ...shuffled.answers,
+      ],
+      hash: bigInt(1),
+    } as ConstructorParameters<typeof Api.Poll>[0]);
+    let reads = 0;
+    let sends = 0;
+    const invocations: unknown[] = [];
+    const service = makeService(
+      invocations,
+      () => {
+        sends++;
+        if (sends === 1) throw new Error("ETIMEDOUT");
+        return new Api.Updates({ updates: [], users: [], chats: [], date: 0, seq: 0 });
+      },
+      () => [pollMessage(reads++ === 0 ? shuffled : reshuffled)],
+    );
+    const result = await service.sendPollVote("@chat", 42, [0]);
+    const votes = invocations.filter((r) => r instanceof Api.messages.SendVote) as Api.messages.SendVote[];
+    assert.strictEqual(votes.length, 2);
+    for (const v of votes) assert.strictEqual(Buffer.from(v.options[0]).toString("hex"), "01");
+    assert.deepStrictEqual(result.chosenLabels, ["B"]);
+  });
+
+  it("reports the total of this poll when the answer carries several polls", async () => {
+    const updates = new Api.Updates({
+      updates: [
+        new Api.UpdateMessagePoll({ pollId: bigInt(8), results: makeResults([], 99) }),
+        new Api.UpdateMessagePoll({ pollId: bigInt(7), results: makeResults([], 3) }),
+      ],
+      users: [],
+      chats: [],
+      date: 0,
+      seq: 0,
+    });
+    const service = makeService(
+      [],
+      () => updates,
+      () => [pollMessage(shuffled)],
+    );
+    assert.strictEqual((await service.sendPollVote("@chat", 42, [0])).totalVoters, 3);
+  });
+
+  it("rejects a position outside the poll before sending a vote", async () => {
+    const invocations: unknown[] = [];
+    const service = makeService(
+      invocations,
+      () => undefined,
+      () => [pollMessage(shuffled)],
+    );
+    await assert.rejects(service.sendPollVote("@chat", 42, [2]), /out of range: the poll has 2 options/);
+    assert.strictEqual(invocations.length, 0);
+  });
+
+  it("filters voters by the answer's option bytes", async () => {
+    const invocations: unknown[] = [];
+    const votes = new Api.messages.VotesList({ count: 0, votes: [], chats: [], users: [] } as never);
+    const service = makeService(
+      invocations,
+      () => votes,
+      () => [pollMessage(shuffled)],
+    );
+    await service.getPollVoters("@chat", 42, { optionIndex: 1 });
+    const req = invocations.at(-1) as { option: Buffer };
+    assert.strictEqual(Buffer.from(req.option).toString("hex"), "00");
+  });
+});
+
+describe("hidden poll results", () => {
+  it("flags withheld counts instead of passing them off as zero", () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    poll.hideResultsUntilClose = true;
+    const results = new Api.PollResults({
+      results: [new Api.PollAnswerVoters({ option: Buffer.from([0]), chosen: true })],
+      totalVoters: 3,
+    } as ConstructorParameters<typeof Api.PollResults>[0]);
+    const summary = summarizePoll(poll, results);
+    assert.strictEqual(summary.resultsHidden, true);
+    assert.strictEqual(summary.options[0].chosen, true);
+  });
+
+  it("does not flag an open poll with visible counts", () => {
+    const summary = summarizePoll(makePoll({}), makeResults([{ option: 0, voters: 0 }], 0));
+    assert.strictEqual(summary.resultsHidden, undefined);
+  });
+});
+
+describe("poll updates carry results with or without the poll", () => {
+  const msgWith = (poll: Api.Poll, results: Api.PollResults) =>
+    new Api.Message({
+      id: 42,
+      peerId: new Api.PeerChannel({ channelId: bigInt(100) }),
+      date: 0,
+      media: new Api.MessageMediaPoll({ poll, results }),
+      message: "",
+    } as ConstructorParameters<typeof Api.Message>[0]);
+  const short = (update: Api.UpdateMessagePoll) => new Api.UpdateShort({ update, date: 0 });
+
+  it("getPollResults takes the updated poll together with its results", async () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    const updated = makePoll({ answers: ["A", "B", "C"], closed: true });
+    const fresh = makeResults(
+      [
+        { option: 0, voters: 1 },
+        { option: 1, voters: 1 },
+        { option: 2, voters: 1 },
+      ],
+      3,
+    );
+    const service = makeService(
+      [],
+      () => short(new Api.UpdateMessagePoll({ pollId: poll.id, poll: updated, results: fresh })),
+      () => [msgWith(poll, makeResults([], 0))],
+    );
+    const summary = await service.getPollResults("@chat", 42);
+    assert.strictEqual(summary.options.length, 3);
+    assert.strictEqual(summary.isClosed, true);
+    assert.strictEqual(summary.resultsHidden, undefined);
+  });
+
+  it("a min update refreshes counts but keeps the user's own vote mark", async () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    const snapshot = makeResults([{ option: 0, voters: 2, chosen: true }], 2);
+    const min = new Api.PollResults({
+      min: true,
+      totalVoters: 3,
+      results: [new Api.PollAnswerVoters({ option: Buffer.from([0]), voters: 3 } as never)],
+    } as never);
+    const service = makeService(
+      [],
+      () => short(new Api.UpdateMessagePoll({ pollId: poll.id, results: min })),
+      () => [msgWith(poll, snapshot)],
+    );
+    const summary = await service.getPollResults("@chat", 42);
+    assert.strictEqual(summary.totalVoters, 3);
+    assert.strictEqual(summary.options[0].votes, 3);
+    assert.strictEqual(summary.options[0].chosen, true);
+  });
+
+  it("a min update without a results vector keeps the snapshot's counts", async () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    const snapshot = makeResults([{ option: 1, voters: 2, chosen: true }], 2);
+    const min = new Api.PollResults({ min: true, totalVoters: 3 } as never);
+    const service = makeService(
+      [],
+      () => short(new Api.UpdateMessagePoll({ pollId: poll.id, results: min })),
+      () => [msgWith(poll, snapshot)],
+    );
+    const summary = await service.getPollResults("@chat", 42);
+    assert.strictEqual(summary.options[1].votes, 2);
+    assert.strictEqual(summary.options[1].chosen, true);
+  });
+
+  it("never pairs old per-option counts with a new total from a partial min update", async () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    const snapshot = makeResults([{ option: 0, voters: 3, chosen: true }], 3);
+    for (const min of [
+      new Api.PollResults({ min: true, totalVoters: 1 } as never),
+      new Api.PollResults({ min: true, totalVoters: 1, results: [] } as never),
+      new Api.PollResults({
+        min: true,
+        results: [new Api.PollAnswerVoters({ option: Buffer.from([0]), voters: 9 } as never)],
+      } as never),
+    ]) {
+      const service = makeService(
+        [],
+        () => short(new Api.UpdateMessagePoll({ pollId: poll.id, results: min })),
+        () => [msgWith(poll, snapshot)],
+      );
+      const summary = await service.getPollResults("@chat", 42);
+      assert.strictEqual(summary.totalVoters, 3);
+      assert.strictEqual(summary.options[0].votes, 3);
+      assert.strictEqual(summary.options[0].percent, 100);
+      assert.strictEqual(summary.options[0].chosen, true);
+    }
+  });
+
+  it("does not apply a new poll whose counts arrived incomplete", async () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    poll.hideResultsUntilClose = true;
+    const closed = makePoll({ answers: ["A", "B"], closed: true });
+    const snapshot = new Api.PollResults({ totalVoters: 3 } as never);
+    const min = new Api.PollResults({ min: true, totalVoters: 4 } as never);
+    const service = makeService(
+      [],
+      () => short(new Api.UpdateMessagePoll({ pollId: poll.id, poll: closed, results: min })),
+      () => [msgWith(poll, snapshot)],
+    );
+    const summary = await service.getPollResults("@chat", 42);
+    assert.strictEqual(summary.isClosed, false);
+    assert.strictEqual(summary.resultsHidden, true);
+    assert.strictEqual(summary.totalVoters, 3);
+  });
+
+  it("getPollResults ignores an update for another poll", async () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    const other = makeResults([{ option: 0, voters: 9 }], 9);
+    const service = makeService(
+      [],
+      () => short(new Api.UpdateMessagePoll({ pollId: bigInt(999), results: other })),
+      () => [msgWith(poll, makeResults([{ option: 0, voters: 1 }], 1))],
+    );
+    assert.strictEqual((await service.getPollResults("@chat", 42)).totalVoters, 1);
+  });
+
+  it("treats a deserialized absent voter count (null) as hidden", () => {
+    const answer = new BinaryReader(
+      new Api.PollAnswerVoters({ option: Buffer.from([0]), chosen: true } as never).getBytes(),
+    ).tgReadObject() as Api.PollAnswerVoters;
+    const results = new Api.PollResults({ results: [answer], totalVoters: 4 } as never);
+    assert.strictEqual(summarizePoll(makePoll({}), results).resultsHidden, true);
+  });
+
+  it("sendPollVote and closePoll read totals from results sent without the poll", async () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    const update = short(new Api.UpdateMessagePoll({ pollId: poll.id, results: makeResults([], 3) }));
+    const service = makeService(
+      [],
+      () => update,
+      () => [msgWith(poll, makeResults([], 1))],
+    );
+    assert.strictEqual((await service.sendPollVote("@chat", 42, [0])).totalVoters, 3);
+    assert.strictEqual((await service.closePoll("@chat", 42)).totalVoters, 3);
+  });
+});
+
+describe("TelegramService.getPollResults", () => {
+  it("uses the fresh counts returned by GetPollResults", async () => {
+    const poll = makePoll({ answers: ["A", "B"] });
+    const stale = makeResults([{ option: 0, voters: 1 }], 1);
+    const fresh = makeResults([{ option: 1, voters: 4 }], 4);
+    const invocations: unknown[] = [];
+    const service = makeService(
+      invocations,
+      () =>
+        new Api.Updates({
+          updates: [new Api.UpdateMessagePoll({ pollId: bigInt(1), results: fresh })],
+          users: [],
+          chats: [],
+          date: 0,
+          seq: 0,
+        }),
+      () => [
+        new Api.Message({
+          id: 42,
+          peerId: new Api.PeerChannel({ channelId: bigInt(100) }),
+          date: 0,
+          media: new Api.MessageMediaPoll({ poll, results: stale }),
+          message: "",
+        } as ConstructorParameters<typeof Api.Message>[0]),
+      ],
+    );
+    const summary = await service.getPollResults("@chat", 42);
+    assert.strictEqual(summary.totalVoters, 4);
+    assert.strictEqual(summary.options[1].votes, 4);
   });
 });
 
@@ -345,6 +657,7 @@ describe("TelegramService.transcribeAudio", () => {
     });
     const service = makeService(invocations, () => fakeResult);
     const result = await service.transcribeAudio("@chat", 1);
+    assert.ok(result);
     assert.strictEqual(result.transcriptionId, "9876543210");
     assert.strictEqual(result.text, "Hello world");
     assert.strictEqual(result.pending, false);
@@ -360,6 +673,7 @@ describe("TelegramService.transcribeAudio", () => {
     });
     const service = makeService(invocations, () => fakeResult);
     const result = await service.transcribeAudio("@chat", 2);
+    assert.ok(result);
     assert.strictEqual(result.pending, true);
     assert.strictEqual(result.trialRemainsNum, 2);
   });
@@ -374,6 +688,7 @@ describe("TelegramService.transcribeAudio", () => {
     });
     const service = makeService(invocations, () => fakeResult);
     const result = await service.transcribeAudio("@chat", 3);
+    assert.ok(result);
     assert.strictEqual(result.trialRemainsNum, 5);
   });
 });
@@ -456,7 +771,7 @@ describe("TelegramService.sendPaidReaction", () => {
     );
     await service.sendPaidReaction("@chat", 1, 3, { private: true });
     const req = invocations[0] as Record<string, unknown>;
-    assert.strictEqual(req.private, true);
+    assert.ok(req.private instanceof Api.PaidReactionPrivacyAnonymous);
   });
 
   it("sets private=false when explicitly public", async () => {
@@ -467,7 +782,7 @@ describe("TelegramService.sendPaidReaction", () => {
     );
     await service.sendPaidReaction("@chat", 1, 1, { private: false });
     const req = invocations[0] as Record<string, unknown>;
-    assert.strictEqual(req.private, false);
+    assert.ok(req.private instanceof Api.PaidReactionPrivacyDefault);
   });
 });
 
@@ -476,7 +791,7 @@ describe("TelegramService.sendPaidReaction", () => {
 describe("TelegramService.getPaidReactionPrivacy", () => {
   it("returns private=true from UpdatePaidReactionPrivacy", async () => {
     const invocations: unknown[] = [];
-    const update = new Api.UpdatePaidReactionPrivacy({ private: true });
+    const update = new Api.UpdatePaidReactionPrivacy({ private: new Api.PaidReactionPrivacyAnonymous() });
     const updates = new Api.Updates({
       updates: [update],
       users: [],
@@ -487,6 +802,29 @@ describe("TelegramService.getPaidReactionPrivacy", () => {
     const service = makeService(invocations, () => updates);
     const result = await service.getPaidReactionPrivacy();
     assert.strictEqual(result.private, true);
+  });
+
+  it("reports the channel reactions are shown as, without its access hash", async () => {
+    const update = new Api.UpdatePaidReactionPrivacy({
+      private: new Api.PaidReactionPrivacyPeer({
+        peer: new Api.InputPeerChannel({ channelId: bigInt(555), accessHash: bigInt(999) }),
+      }),
+    });
+    const updates = new Api.Updates({ updates: [update], users: [], chats: [], date: 0, seq: 0 });
+    const service = makeService([], () => updates);
+    assert.deepStrictEqual(await service.getPaidReactionPrivacy(), { private: false, sendAs: "-100555" });
+    // The published tool text keeps its "show name" wording and adds the peer.
+    const { registerReactionTools } = await import("../tools/reactions.js");
+    const handlers = new Map<string, () => Promise<{ content: { text: string }[] }>>();
+    registerReactionTools(
+      {
+        registerTool: (name: string, _def: unknown, fn: () => Promise<{ content: { text: string }[] }>) =>
+          handlers.set(name, fn),
+      } as never,
+      Object.assign(service, { isConnected: () => true, ensureConnected: async () => true }) as never,
+    );
+    const res = await handlers.get("telegram-get-paid-reaction-privacy")?.();
+    assert.strictEqual(res?.content[0].text, "Default paid reaction privacy: show name (as peer -100555)");
   });
 
   it("returns private=false when no UpdatePaidReactionPrivacy in updates", async () => {

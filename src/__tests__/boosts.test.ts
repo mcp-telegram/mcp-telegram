@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import {
   summarizeBoost,
   summarizeBoostsList,
@@ -42,7 +42,7 @@ describe("summarizeMyBoost", () => {
     });
     const out = summarizeMyBoost(boost);
     assert.strictEqual(out.slot, 2);
-    assert.deepStrictEqual(out.peer, { kind: "channel", id: "900" });
+    assert.deepStrictEqual(out.peer, { kind: "channel", id: "-100900" });
     assert.strictEqual(out.date, 1710000000);
     assert.strictEqual(out.expires, 1720000000);
     assert.strictEqual(out.cooldownUntilDate, 1715000000);
@@ -79,7 +79,7 @@ describe("summarizeMyBoosts", () => {
     const out = summarizeMyBoosts(resp);
     assert.strictEqual(out.count, 2);
     assert.strictEqual(out.myBoosts.length, 2);
-    assert.deepStrictEqual(out.myBoosts[0].peer, { kind: "channel", id: "10" });
+    assert.deepStrictEqual(out.myBoosts[0].peer, { kind: "channel", id: "-10010" });
     assert.strictEqual(out.myBoosts[1].peer, undefined);
   });
 
@@ -362,6 +362,6 @@ describe("TelegramService.getMyBoosts", () => {
     assert.ok(call);
     assert.strictEqual(out.count, 1);
     assert.strictEqual(out.myBoosts[0].slot, 1);
-    assert.deepStrictEqual(out.myBoosts[0].peer, { kind: "channel", id: "42" });
+    assert.deepStrictEqual(out.myBoosts[0].peer, { kind: "channel", id: "-10042" });
   });
 });

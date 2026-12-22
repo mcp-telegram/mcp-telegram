@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import {
   summarizeGroupCall,
   summarizeGroupCallInfo,
@@ -114,7 +114,7 @@ describe("summarizeGroupCallParticipant", () => {
       source: 2,
     });
     const out = summarizeGroupCallParticipant(p);
-    assert.deepStrictEqual(out.peer, { kind: "channel", id: "500" });
+    assert.deepStrictEqual(out.peer, { kind: "channel", id: "-100500" });
     assert.strictEqual(out.volume, undefined);
     assert.strictEqual(out.about, undefined);
     assert.strictEqual(out.raiseHandRating, undefined);

@@ -140,9 +140,10 @@ export class RateLimiter {
  * Two shapes reach us and BOTH must be handled:
  *  - a raw string like `FLOOD_WAIT_358` (how Telegram names the error on the wire, and what
  *    our own wrappers/tests re-throw);
- *  - a GramJS `FloodWaitError` object, whose `message` is `"A wait of 358 seconds is required
- *    (caused by folders.EditPeerFolders)"`, whose `errorMessage` is just `"FLOOD"` (set by the
- *    FloodError base class) and which carries the number in a `seconds` property.
+ *  - a teleproto `FloodWaitError` object, whose `message` is `"Please wait 358 seconds before
+ *    repeating the action. (caused by folders.EditPeerFolders)"` (GramJS phrased it `"A wait of
+ *    358 seconds is required"`), whose `errorMessage` is just `"FLOOD"` (set by the FloodError
+ *    base class) and which carries the number in a `seconds` property.
  *
  * Matching only `/FLOOD_WAIT_(\d+)/` missed the second shape entirely, so the retry/backoff
  * below never ran for real GramJS errors: production logged zero `flood_wait` events over 30
@@ -150,26 +151,34 @@ export class RateLimiter {
  *
  * Returns null when the error is not a flood error.
  */
+/** Flood wait in a message: teleproto's wording, then the GramJS one it replaced. */
+const FLOOD_PHRASE = /(?:Please wait (\d+) seconds before repeating|A wait of (\d+) seconds is required)/i;
+
 export function extractFloodWaitSeconds(error: unknown, errorMessage: string): number | null {
-  const named = errorMessage.match(/FLOOD_WAIT[_]?(\d+)/i);
+  // FLOOD_WAIT_N, FLOOD_PREMIUM_WAIT_N and SLOWMODE_WAIT_N: teleproto keeps the raw code in
+  // errorMessage, and its SlowModeWaitError matches neither "FLOOD" nor the GramJS wording.
+  const named = errorMessage.match(/(?:FLOOD_(?:PREMIUM_)?WAIT|SLOWMODE_WAIT)_?(\d+)/i);
   if (named) return Number.parseInt(named[1], 10);
 
   const seconds = (error as { seconds?: unknown }).seconds;
   if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0) {
     // Guard on the message too: `seconds` alone is too generic a property name to treat any
     // error carrying it as a flood error.
-    if (/A wait of \d+ seconds is required/i.test((error as Error)?.message ?? "") || /FLOOD/i.test(errorMessage)) {
+    if (FLOOD_PHRASE.test((error as Error)?.message ?? "") || /FLOOD/i.test(errorMessage)) {
       return seconds;
     }
   }
 
-  const phrased = ((error as Error)?.message ?? errorMessage).match(/A wait of (\d+) seconds is required/i);
-  if (phrased) return Number.parseInt(phrased[1], 10);
+  const phrased = ((error as Error)?.message ?? errorMessage).match(FLOOD_PHRASE);
+  if (phrased) return Number.parseInt(phrased[1] ?? phrased[2], 10);
 
   return null;
 }
 
 function isNetworkError(msg: string): boolean {
+  // A bot that did not answer a button press in time is not a network fault, and retrying
+  // would press the button again.
+  if (/BOT_RESPONSE_TIMEOUT/.test(msg)) return false;
   return /TIMEOUT|ETIMEDOUT|ECONNREFUSED|ENETUNREACH|ENOTFOUND|EHOSTUNREACH|network|timed out/i.test(msg);
 }
 

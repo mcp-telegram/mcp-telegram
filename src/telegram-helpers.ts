@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
-import type { SavedMusicResponse } from "./tl/saved-music.js";
+import { HTMLParser } from "teleproto/extensions/html.js";
+import { Api } from "teleproto/tl/index.js";
+import { getPeerId } from "teleproto/Utils.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
 /**
@@ -148,7 +149,10 @@ export function describeAdminLogDetails(
     return `sticker set changed`;
   }
   if (action instanceof Api.ChannelAdminLogEventActionChangeLinkedChat) {
-    return `${action.prevValue.toString()} → ${action.newValue.toString()}`;
+    // Linked chats are channels (a discussion supergroup); 0 means none.
+    const linked = (v: bigInt.BigInteger) =>
+      v.toString() === "0" ? "none" : markedPeerId(new Api.PeerChannel({ channelId: v }));
+    return `${linked(action.prevValue)} → ${linked(action.newValue)}`;
   }
   if (action instanceof Api.ChannelAdminLogEventActionStopPoll) {
     return `poll in message #${action.message instanceof Api.Message ? action.message.id : "?"}`;
@@ -376,6 +380,10 @@ const EXTRA_BANNED_RIGHT_FLAGS = [
   "sendVoices",
   "sendDocs",
   "sendPlain",
+  // layer 237
+  "sendReactions",
+  "editRank",
+  "manageLinkedPeers",
 ] as const;
 
 export function mergeBannedRights(
@@ -394,6 +402,11 @@ export function mergeBannedRights(
   // Preserve newer granular flags from existing rights so they are not silently cleared
   for (const flag of EXTRA_BANNED_RIGHT_FLAGS) {
     result[flag] = Boolean(current?.[flag]);
+  }
+  // A restriction from a schema layer newer than these lists is kept as well: rebuilding the
+  // rights object would otherwise drop it and lift the restriction on the next change.
+  for (const [flag, value] of Object.entries(current ?? {})) {
+    if (typeof value === "boolean" && !(flag in result) && flag !== "viewMessages") result[flag] = value;
   }
   return result;
 }
@@ -414,54 +427,81 @@ export type MessageButtonDescriptor = {
   quiz?: boolean;
 };
 
+const KEYBOARD_BUTTON_TYPES: Record<(Api.TypeButtonType | Api.TypeInlineButtonType)["className"], string> = {
+  ButtonTypeDefault: "KeyboardButton",
+  ButtonTypeRequestPhone: "KeyboardButtonRequestPhone",
+  ButtonTypeRequestGeoLocation: "KeyboardButtonRequestGeoLocation",
+  ButtonTypeRequestPoll: "KeyboardButtonRequestPoll",
+  ButtonTypeRequestPeer: "KeyboardButtonRequestPeer",
+  InputButtonTypeRequestPeer: "InputKeyboardButtonRequestPeer",
+  ButtonTypeSimpleWebView: "KeyboardButtonSimpleWebView",
+  InlineButtonTypeUrl: "KeyboardButtonUrl",
+  InlineButtonTypeUrlAuth: "KeyboardButtonUrlAuth",
+  InputInlineButtonTypeUrlAuth: "InputKeyboardButtonUrlAuth",
+  InlineButtonTypeWebView: "KeyboardButtonWebView",
+  InlineButtonTypeCallback: "KeyboardButtonCallback",
+  InlineButtonTypeGame: "KeyboardButtonGame",
+  InlineButtonTypeBuy: "KeyboardButtonBuy",
+  InlineButtonTypeSwitchInline: "KeyboardButtonSwitchInline",
+  InlineButtonTypeUserProfile: "KeyboardButtonUserProfile",
+  InputInlineButtonTypeUserProfile: "InputKeyboardButtonUserProfile",
+  InlineButtonTypeCopy: "KeyboardButtonCopy",
+  InlineButtonTypeDisabled: "KeyboardButtonDisabled",
+};
+
+export function keyboardButtonType(button: Api.TypeKeyboardButton | Api.TypeKeyboardInlineButton): string {
+  return KEYBOARD_BUTTON_TYPES[button.type.className];
+}
+
 export function describeKeyboardButton(
-  button: Api.TypeKeyboardButton,
+  button: Api.TypeKeyboardButton | Api.TypeKeyboardInlineButton,
   row: number,
   col: number,
 ): MessageButtonDescriptor {
+  const { type } = button;
   const base: MessageButtonDescriptor = {
     row,
     col,
-    type: button.className,
-    label: "text" in button && typeof (button as { text?: unknown }).text === "string" ? button.text : "",
+    type: keyboardButtonType(button),
+    label: button.text,
   };
-  if (button instanceof Api.KeyboardButtonCallback) {
-    base.data = Buffer.from(button.data as Uint8Array).toString("base64");
-    if (button.requiresPassword) base.requiresPassword = true;
+  if (type instanceof Api.InlineButtonTypeCallback) {
+    base.data = Buffer.from(type.data as Uint8Array).toString("base64");
+    if (type.requiresPassword) base.requiresPassword = true;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonUrl) {
-    base.url = button.url;
+  if (type instanceof Api.InlineButtonTypeUrl) {
+    base.url = type.url;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonUrlAuth) {
-    base.url = button.url;
-    base.buttonId = button.buttonId;
+  if (type instanceof Api.InlineButtonTypeUrlAuth) {
+    base.url = type.url;
+    base.buttonId = type.buttonId;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonSwitchInline) {
-    base.switchQuery = button.query;
-    base.samePeer = Boolean(button.samePeer);
+  if (type instanceof Api.InlineButtonTypeSwitchInline) {
+    base.switchQuery = type.query;
+    base.samePeer = Boolean(type.samePeer);
     return base;
   }
-  if (button instanceof Api.KeyboardButtonWebView || button instanceof Api.KeyboardButtonSimpleWebView) {
-    base.url = button.url;
+  if (type instanceof Api.InlineButtonTypeWebView || type instanceof Api.ButtonTypeSimpleWebView) {
+    base.url = type.url;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonUserProfile) {
-    base.userId = button.userId?.toString();
+  if (type instanceof Api.InlineButtonTypeUserProfile) {
+    base.userId = type.userId?.toString();
     return base;
   }
-  if (button instanceof Api.KeyboardButtonRequestPoll) {
-    if (button.quiz) base.quiz = true;
+  if (type instanceof Api.ButtonTypeRequestPoll) {
+    if (type.quiz) base.quiz = true;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonRequestPeer) {
-    base.buttonId = button.buttonId;
+  if (type instanceof Api.ButtonTypeRequestPeer) {
+    base.buttonId = type.buttonId;
     return base;
   }
-  if (button instanceof Api.KeyboardButtonCopy) {
-    base.copyText = button.copyText;
+  if (type instanceof Api.InlineButtonTypeCopy) {
+    base.copyText = type.copyText;
     return base;
   }
   return base;
@@ -499,11 +539,25 @@ export type ChannelDifferenceSummary = {
   fallback?: { kind: "tooLong"; suggestedAction: string };
 };
 
+/**
+ * Marked chat ID, the form the chat tools accept back: users as the bare number,
+ * basic groups as -<id>, channels and supergroups as -100<id>. A bare channel ID
+ * would be read back as a user. Falls back to the bare id for what teleproto
+ * cannot mark (UserEmpty, InputPeerSelf/Empty).
+ */
+export function markedPeerId(peer: Api.TypePeer | Api.TypeInputPeer | Api.TypeUser | Api.TypeChat): string {
+  try {
+    return getPeerId(peer);
+  } catch {
+    return "id" in peer && peer.id !== undefined ? peer.id.toString() : "0";
+  }
+}
+
 export function peerToCompact(peer: Api.TypePeer | undefined): CompactPeer | undefined {
   if (!peer) return undefined;
-  if (peer instanceof Api.PeerUser) return { kind: "user", id: peer.userId.toString() };
-  if (peer instanceof Api.PeerChat) return { kind: "chat", id: peer.chatId.toString() };
-  if (peer instanceof Api.PeerChannel) return { kind: "channel", id: peer.channelId.toString() };
+  if (peer instanceof Api.PeerUser) return { kind: "user", id: markedPeerId(peer) };
+  if (peer instanceof Api.PeerChat) return { kind: "chat", id: markedPeerId(peer) };
+  if (peer instanceof Api.PeerChannel) return { kind: "channel", id: markedPeerId(peer) };
   return undefined;
 }
 
@@ -545,7 +599,7 @@ function collectDeletedMessageIds(updates: Api.TypeUpdate[]): Array<{ peer?: Com
       out.push({ messageIds: u.messages });
     } else if (u instanceof Api.UpdateDeleteChannelMessages) {
       out.push({
-        peer: { kind: "channel", id: u.channelId.toString() },
+        peer: { kind: "channel", id: markedPeerId(new Api.PeerChannel({ channelId: u.channelId })) },
         messageIds: u.messages,
       });
     }
@@ -893,13 +947,24 @@ export type SavedMusicSummary = {
  * `id` and `size` are big-integer instances and must be stringified: JSON.stringify emits
  * `{}` for them otherwise.
  */
-export function summarizeSavedMusic(response: SavedMusicResponse, offset: number): SavedMusicSummary {
-  const tracks: SavedMusicTrack[] = response.documents.map((doc) => {
+/** Shape accepted before teleproto (`./service` export): `{ count, documents, notModified? }`. */
+type SavedMusicInput =
+  Api.users.TypeSavedMusic | { count: number; documents?: unknown[]; notModified?: boolean; className?: undefined };
+
+export function summarizeSavedMusic(response: SavedMusicInput, offset: number): SavedMusicSummary {
+  // Generated classes and the older plain shape (documents of either library) are both accepted.
+  const vector = (response as { documents?: unknown[] }).documents ?? [];
+  const documents = vector.filter(
+    (doc): doc is Api.Document => (doc as { className?: string } | null)?.className === "Document",
+  );
+  const tracks: SavedMusicTrack[] = documents.map((doc) => {
     const track: SavedMusicTrack = { id: doc.id.toString() };
     if (doc.mimeType) track.mimeType = doc.mimeType;
     if (doc.size !== undefined) track.size = doc.size.toString();
 
-    const audio = doc.attributes?.find((a): a is Api.DocumentAttributeAudio => a instanceof Api.DocumentAttributeAudio);
+    const audio = doc.attributes?.find(
+      (a): a is Api.DocumentAttributeAudio => a.className === "DocumentAttributeAudio",
+    );
     if (audio) {
       if (audio.title) track.title = audio.title;
       if (audio.performer) track.performer = audio.performer;
@@ -908,7 +973,7 @@ export function summarizeSavedMusic(response: SavedMusicResponse, offset: number
 
     // Fallback label when the audio attribute carries no title/performer.
     const named = doc.attributes?.find(
-      (a): a is Api.DocumentAttributeFilename => a instanceof Api.DocumentAttributeFilename,
+      (a): a is Api.DocumentAttributeFilename => a.className === "DocumentAttributeFilename",
     );
     if (named?.fileName) track.fileName = named.fileName;
 
@@ -916,10 +981,16 @@ export function summarizeSavedMusic(response: SavedMusicResponse, offset: number
   });
 
   const out: SavedMusicSummary = { count: response.count, tracks };
-  if (response.notModified) out.notModified = true;
+  if (
+    response instanceof Api.users.SavedMusicNotModified ||
+    (response as { notModified?: boolean }).notModified === true
+  ) {
+    out.notModified = true;
+  }
   // Derive the page boundary from `count`, not `tracks.length < limit` — the two disagree
-  // when the server short-pages a non-final page.
-  const consumed = offset + tracks.length;
+  // when the server short-pages a non-final page. Advance by every position the server sent,
+  // DocumentEmpty included, or a page of deleted songs would be fetched again forever.
+  const consumed = offset + vector.length;
   if (consumed < response.count) out.nextOffset = consumed;
   return out;
 }
@@ -1176,7 +1247,7 @@ export function summarizeStarsTransaction(tx: Api.TypeStarsTransaction): StarsTr
   const t = tx as Api.StarsTransaction;
   return {
     id: t.id,
-    stars: summarizeStarsAmount(t.stars),
+    stars: summarizeStarsAmount(t.amount),
     date: t.date,
     peer: summarizeStarsTransactionPeer(t.peer),
     refund: t.refund,
@@ -1493,7 +1564,7 @@ export function summarizeDiscussionMessage(result: Api.messages.DiscussionMessag
   for (const chat of result.chats ?? []) {
     const isBroadcast = "broadcast" in chat && (chat as Api.Channel).broadcast;
     if (!isBroadcast) {
-      discussionGroupId = `-100${chat.id.toString()}`;
+      discussionGroupId = markedPeerId(chat);
       break;
     }
   }
@@ -1526,7 +1597,8 @@ export function summarizeGroupsForDiscussion(result: Api.messages.TypeChats): Gr
   const chats = "chats" in result ? result.chats : [];
   return {
     groups: chats.map((c) => {
-      const id = `-100${c.id.toString()}`;
+      // GetGroupsForDiscussion also returns basic groups (to be upgraded), so not always -100<id>
+      const id = markedPeerId(c);
       const title = "title" in c ? (c as Api.Channel).title : "";
       const username = "username" in c ? ((c as Api.Channel).username ?? undefined) : undefined;
       const participantsCount =
@@ -1592,6 +1664,9 @@ export type PollSummary = {
   isQuiz: boolean;
   isMulti: boolean;
   totalVoters: number;
+  /** The server withholds per-option counts (results hidden until the poll closes): votes and
+   *  percent then read 0 without meaning zero. */
+  resultsHidden?: true;
   options: Array<{
     index: number;
     text: string;
@@ -1605,6 +1680,11 @@ export type PollSummary = {
 export function summarizePoll(poll: Api.Poll, results?: Api.PollResults): PollSummary {
   const total = results?.totalVoters ?? 0;
   const answerResults = results?.results ?? [];
+  // Since layer 237 `voters` is optional: absent means withheld, not zero. A deserialized
+  // object reports an absent optional field as null, a constructed one as undefined.
+  const hidden =
+    (poll.hideResultsUntilClose && !poll.closed) ||
+    answerResults.some((r) => (r as Api.PollAnswerVoters).voters == null);
 
   const options = (poll.answers as Api.PollAnswer[]).map((answer, index) => {
     // Match by option bytes
@@ -1631,6 +1711,7 @@ export function summarizePoll(poll: Api.Poll, results?: Api.PollResults): PollSu
     isQuiz: poll.quiz ?? false,
     isMulti: poll.multipleChoice ?? false,
     totalVoters: total,
+    ...(hidden && { resultsHidden: true as const }),
     options,
   };
 }
@@ -1658,9 +1739,9 @@ export function extractPollMediaFromUpdates(
 }
 
 export function extractPeerId(peer: Api.TypePeer): string {
-  if (peer instanceof Api.PeerUser) return peer.userId.toString();
-  if (peer instanceof Api.PeerChat) return peer.chatId.toString();
-  if (peer instanceof Api.PeerChannel) return peer.channelId.toString();
+  if (peer instanceof Api.PeerUser || peer instanceof Api.PeerChat || peer instanceof Api.PeerChannel) {
+    return markedPeerId(peer);
+  }
   return "0";
 }
 
@@ -1698,9 +1779,9 @@ export type PeerSummary = {
 };
 
 export function summarizePeer(peer: Api.TypePeer): PeerSummary {
-  if (peer instanceof Api.PeerUser) return { id: peer.userId.toString(), type: "user" };
-  if (peer instanceof Api.PeerChat) return { id: peer.chatId.toString(), type: "chat" };
-  return { id: (peer as Api.PeerChannel).channelId.toString(), type: "channel" };
+  if (peer instanceof Api.PeerUser) return { id: markedPeerId(peer), type: "user" };
+  if (peer instanceof Api.PeerChat) return { id: markedPeerId(peer), type: "chat" };
+  return { id: markedPeerId(peer), type: "channel" };
 }
 
 export type ResolvedBusinessChatLinkSummary = {
@@ -1736,4 +1817,189 @@ export function summarizeAllStories(result: Api.stories.TypeAllStories): AllStor
     peerStories,
     stealthMode,
   };
+}
+
+/**
+ * Escape a `<` that cannot open markup, as the HTML tokenizer reads it: markup starts only before
+ * a letter, `/`, `!` (comments, `<!DOCTYPE>`, which must still be dropped) or `?`.
+ * teleproto 1.237's HTMLParser accepts an empty tag name, so "2 < 3 and 5 > 4" lost everything
+ * between the two signs without an error; GramJS kept that text.
+ */
+export function escapeBareLessThan(html: string): string {
+  return html.replace(/<(?![A-Za-z/!?])/g, "&lt;");
+}
+
+/**
+ * Drop HTML comments and declarations the way the HTML tokenizer reads them: a comment ends at the
+ * first `-->` or `--!>` (`<!-->`, `<!--->` are empty) and an unclosed one runs to the end of the
+ * input; other `<!…>` and `<?…>` end at the first `>`. Tags are matched as a whole first, so
+ * comment-like text inside a quoted attribute value stays. teleproto 1.237 ends a comment at the
+ * first `>` (e.g. inside `<br>` or a quote), which put the rest of a hidden draft into the message.
+ */
+export function stripHtmlComments(html: string): string {
+  return html.replace(
+    /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<[!?][^>]*>|<[a-z](?:[^<>=]|=(?!\s*["'])|=\s*(?:"[^"]*"|'[^']*'))*>/gi,
+    (m) => (/^<[!?]/.test(m) ? "" : m),
+  );
+}
+
+// One HTML token at a time: comments, declarations, then tags whose quoted attribute values are
+// consumed whole (an unquoted "<" ends a tag's attributes, as in the PR sent upstream).
+const HTML_TOKEN =
+  /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<[!?][^>]*>|<(\/?)([a-z][a-z0-9-]*)((?:[^<>=]|=(?!\s*["'])|=\s*(?:"[^"]*"|'[^']*'))*)>/gi;
+// HTML attribute: name up to whitespace, "=", ">", "/" or a quote; an unquoted value runs to whitespace or ">".
+const LINK_ATTR = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+// HTML elements without a closing tag; they must not change the nesting depth.
+const VOID_ELEMENTS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "source",
+  "track",
+  "wbr",
+]);
+const escapeHtmlText = (text: string): string =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * Rebuild `<a>` tags from their real `href` before teleproto reads them. Tags are walked in order,
+ * so an `<a>` inside another tag's attribute value is not a link.
+ * - attributes are read in order and compared by full name, so "href=" inside another attribute's
+ *   value (or `data.href`) is not the link;
+ * - the value is decoded (`mailto&#58;…`, but `&name=` stays literal as in HTML attributes) and
+ *   re-quoted: teleproto cuts an unquoted URL at the first `/` or quote;
+ * - `mailto:` links send the address as an email entity, as GramJS did (teleproto put the email
+ *   entity on the label and lost the address).
+ */
+export function normalizeLinks(html: string): string {
+  const tokens = [...html.matchAll(HTML_TOKEN)];
+  const isTag = (m: RegExpMatchArray, name: string, closing: boolean) =>
+    m[2]?.toLowerCase() === name && Boolean(m[1]) === closing;
+  let out = "";
+  let cursor = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const m = tokens[i];
+    const at = m.index ?? 0;
+    out += html.slice(cursor, at);
+    cursor = at + m[0].length;
+    if (!isTag(m, "a", false)) {
+      out += m[0];
+      continue;
+    }
+    let href: string | undefined;
+    for (const a of (m[3] ?? "").matchAll(LINK_ATTR)) {
+      if (a[1].toLowerCase() === "href") {
+        href = a[2] ?? a[3] ?? a[4] ?? "";
+        break;
+      }
+    }
+    // No real href: a plain <a>, so teleproto cannot read a link out of another attribute.
+    if (href === undefined) {
+      out += "<a>";
+      continue;
+    }
+    const url = HTMLParser._decode(href.replace(/&(?=[a-z][a-z0-9]*=)/gi, "&amp;"));
+    const close = tokens.findIndex((t, k) => k > i && isTag(t, "a", true));
+    // GramJS: a "mailto:" link (case-sensitive) shows the address in place of the link's first
+    // direct text node; text inside nested tags is kept. Only a link closed later is
+    // rewritten. A link whose text is all inside nested tags keeps it; an empty address keeps the label.
+    if (url.startsWith("mailto:") && close > i) {
+      const address = escapeHtmlText(url.slice("mailto:".length));
+      const innerStart = cursor;
+      const innerEnd = tokens[close].index ?? 0;
+      let body = "";
+      let placed = false;
+      let depth = 0;
+      let pos = innerStart;
+      // GramJS replaced the link's first direct text node, whitespace included, with the address.
+      const direct = (text: string) => {
+        if (!placed && text.length > 0) {
+          body += `<a href="mailto:${address.replace(/"/g, "&quot;")}">${address}</a>`;
+          placed = true;
+        }
+      };
+      for (let k = i + 1; k < close; k++) {
+        const t = tokens[k];
+        const text = html.slice(pos, t.index ?? 0);
+        if (depth > 0) body += text;
+        else direct(text);
+        pos = (t.index ?? 0) + t[0].length;
+        const name = t[2]?.toLowerCase();
+        if (!name) continue;
+        body += t[0];
+        if (VOID_ELEMENTS.has(name) || /\/\s*$/.test(t[3] ?? "")) continue;
+        depth = Math.max(0, depth + (t[1] ? -1 : 1));
+      }
+      const tail = html.slice(pos, innerEnd);
+      if (depth > 0) body += tail;
+      else direct(tail);
+      const inner = html.slice(innerStart, innerEnd);
+      if (!address) out += inner;
+      else if (!placed) {
+        // Text only inside nested tags keeps its formatting; a link with no visible text at all
+        // (an icon, a space) shows the address, as GramJS did.
+        const visible = HTMLParser.parse(escapeBareLessThan(inner))[0].trim();
+        const label = visible ? inner : address;
+        out += `<a href="mailto:${address.replace(/"/g, "&quot;")}">${label}</a>`;
+      } else out += body;
+      cursor = innerEnd + tokens[close][0].length;
+      i = close;
+      continue;
+    }
+    out += `<a href="${escapeHtmlText(url).replace(/"/g, "&quot;")}">`;
+  }
+  out += html.slice(cursor);
+  return out;
+}
+
+/** teleproto's HTML parser with the fixes above; same interface as its built-in modes. */
+export const safeHtmlParser = {
+  parse: (html: string): [string, Api.TypeMessageEntity[]] =>
+    HTMLParser.parse(escapeBareLessThan(normalizeLinks(stripHtmlComments(html)))),
+  unparse: (text: string, entities: Api.TypeMessageEntity[]): string => HTMLParser.unparse(text, entities),
+};
+
+/** Our `parseMode` option mapped to what teleproto takes; `undefined` keeps text unparsed. */
+export function toParseMode(mode: "md" | "html" | undefined): "md" | typeof safeHtmlParser | undefined {
+  if (mode === "html") return safeHtmlParser;
+  return mode === "md" ? "md" : undefined;
+}
+
+/**
+ * Put the RPC error code back into `message`. GramJS errors read "403: USER_PRIVACY_RESTRICTED
+ * (caused by …)"; teleproto has a class per known code whose message is only a description and
+ * keeps the code in `errorMessage`. Code checks here and in the cloud, and the error text users
+ * see, relied on the old text, so it is restored verbatim with the description appended.
+ * Class, `errorMessage`, `code` and `seconds` are kept.
+ */
+export function withRpcCode<E>(error: E): E {
+  const e = error as { errorMessage?: unknown; code?: unknown; message?: unknown };
+  if (
+    e &&
+    typeof e === "object" &&
+    typeof e.errorMessage === "string" &&
+    /^[A-Z0-9_]+$/.test(e.errorMessage) &&
+    typeof e.message === "string" &&
+    !e.message.includes(e.errorMessage)
+  ) {
+    const caused = / \(caused by [^)]*\)$/.exec(e.message)?.[0] ?? "";
+    const description = caused ? e.message.slice(0, -caused.length) : e.message;
+    const seconds = (error as { seconds?: unknown }).seconds;
+    if (typeof seconds === "number" && /^(?:FLOOD_(?:PREMIUM_)?WAIT|SLOWMODE_WAIT)_\d+$/.test(e.errorMessage)) {
+      // GramJS's own wording for waits, then the code.
+      const what = e.errorMessage.startsWith("SLOWMODE") ? " before sending another message in this chat" : "";
+      e.message = `A wait of ${seconds} seconds is required${what}${caused} (${e.errorMessage})`;
+      return error;
+    }
+    const prefix = typeof e.code === "number" ? `${e.code}: ` : "";
+    e.message = `${prefix}${e.errorMessage}${caused} - ${description}`;
+  }
+  return error;
 }

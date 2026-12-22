@@ -55,7 +55,7 @@ chmod +x mcp-telegram mcp-telegram-login
 
 ## npx（替代方案）
 
-如果已安装 Node.js 18+，可以使用 npx：
+如果已安装 Node.js 22+，可以使用 npx：
 
 ```bash
 npx @overpod/mcp-telegram login   # 登录
@@ -131,9 +131,7 @@ TELEGRAM_PROXY_SECRET=ee0000...0000 \
 
 ## WSS 传输（端口 443）
 
-某些 VPS/主机商的 IP 段（例如部分 Hostinger、OVH 等共享 VPS 提供商）会出于反滥用策略封禁到 Telegram 数据中心 IP 段的出站 `80` 端口，而相同的数据中心在 `443` 端口上仍可访问。默认的 MTProto TCPFull 传输使用 `80` 端口连接，因此在这类主机上客户端会一直卡在 `Connecting to ...:80/TCPFull...`。
-
-设置 `TELEGRAM_USE_WSS=true` 即可将传输切换到 `443` 端口：
+客户端默认通过 TCP 的 `443` 端口连接 Telegram，因此在封禁到 Telegram 数据中心出站 `80` 端口的主机上无需任何设置（旧版本保存的会话会先尝试其中记录的端口）。如果只有 HTTPS/WebSocket 流量能通过（例如位于过滤型防火墙之后），可将传输切换为 WebSocket：
 
 ```bash
 TELEGRAM_USE_WSS=true npx @overpod/mcp-telegram
@@ -141,7 +139,7 @@ TELEGRAM_USE_WSS=true npx @overpod/mcp-telegram
 
 | 变量 | 说明 |
 |------|------|
-| `TELEGRAM_USE_WSS` | 为 `true` 时，gramJS 使用 `443` 端口而非 `80` 端口进行 MTProto TCPFull 传输。默认：`false`。不能与 `TELEGRAM_PROXY_*` 同时使用（gramJS 限制）—— 若同时设置，将忽略 `useWSS`，以代理为准（并记录一条警告）。 |
+| `TELEGRAM_USE_WSS` | 为 `true` 时，通过 WebSocket（`wss://`，`443` 端口）而非 TCP 连接。默认：`false`。设置了 `TELEGRAM_PROXY_*` 时忽略此项，以代理为准（并记录一条警告）。 |
 
 ## 下一步
 

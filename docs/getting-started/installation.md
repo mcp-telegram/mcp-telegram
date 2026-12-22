@@ -55,7 +55,7 @@ chmod +x mcp-telegram mcp-telegram-login
 
 ## npx (Alternative)
 
-If you already have Node.js 18+, you can use npx — no install needed:
+If you already have Node.js 22+, you can use npx — no install needed:
 
 ```bash
 npx @overpod/mcp-telegram login   # login
@@ -135,9 +135,7 @@ TELEGRAM_PROXY_SECRET=ee0000...0000 \
 
 ## WSS Transport (Port 443)
 
-Some VPS/hosting IP ranges (e.g. certain Hostinger, OVH and similar shared-VPS providers) block outbound port `80` to Telegram DC IP blocks as anti-abuse policy, while the same DCs stay reachable on port `443`. The default MTProto TCPFull transport connects on port `80`, so on these hosts the client hangs forever in `Connecting to ...:80/TCPFull...`.
-
-Set `TELEGRAM_USE_WSS=true` to switch the transport to port `443`:
+The client connects to Telegram over TCP on port `443` by default, so hosts that block outbound port `80` to Telegram DC IP ranges no longer need any setting (a session saved by an older version first tries the port stored in it). If only HTTPS/WebSocket traffic gets through (for example, behind a filtering firewall), switch the transport to WebSocket:
 
 ```bash
 TELEGRAM_USE_WSS=true npx @overpod/mcp-telegram
@@ -145,7 +143,7 @@ TELEGRAM_USE_WSS=true npx @overpod/mcp-telegram
 
 | Variable | Description |
 |----------|-------------|
-| `TELEGRAM_USE_WSS` | When `true`, gramJS uses port `443` instead of `80` for the MTProto TCPFull transport. Default: `false`. Cannot be combined with `TELEGRAM_PROXY_*` (gramJS limitation) — if both are set, `useWSS` is ignored and the proxy takes precedence (a warning is logged). |
+| `TELEGRAM_USE_WSS` | When `true`, connects over WebSocket (`wss://`, port `443`) instead of TCP. Default: `false`. Ignored when `TELEGRAM_PROXY_*` is set: the proxy takes precedence (a warning is logged). |
 
 ## Next Step
 

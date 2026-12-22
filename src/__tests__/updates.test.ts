@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import {
   peerToCompact,
   summarizeChannelDifference,
@@ -56,10 +56,10 @@ function makeMessage(id: number, peerId: Api.TypePeer, text = "hi"): Api.Message
 describe("peerToCompact", () => {
   it("maps PeerUser/PeerChat/PeerChannel to compact kind+id", () => {
     assert.deepStrictEqual(peerToCompact(new Api.PeerUser({ userId: bigInt(5) })), { kind: "user", id: "5" });
-    assert.deepStrictEqual(peerToCompact(new Api.PeerChat({ chatId: bigInt(6) })), { kind: "chat", id: "6" });
+    assert.deepStrictEqual(peerToCompact(new Api.PeerChat({ chatId: bigInt(6) })), { kind: "chat", id: "-6" });
     assert.deepStrictEqual(peerToCompact(new Api.PeerChannel({ channelId: bigInt(7) })), {
       kind: "channel",
-      id: "7",
+      id: "-1007",
     });
     assert.strictEqual(peerToCompact(undefined), undefined);
   });
@@ -118,7 +118,7 @@ describe("summarizeUpdatesDifference", () => {
     assert.strictEqual(out.deletedMessageIds.length, 2);
     assert.deepStrictEqual(out.deletedMessageIds[0], { messageIds: [5, 6] });
     assert.deepStrictEqual(out.deletedMessageIds[1], {
-      peer: { kind: "channel", id: "999" },
+      peer: { kind: "channel", id: "-100999" },
       messageIds: [20, 21],
     });
     assert.deepStrictEqual(

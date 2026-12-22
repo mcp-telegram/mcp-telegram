@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import {
   summarizeStarsAmount,
   summarizeStarsStatus,
@@ -67,7 +67,7 @@ describe("summarizeStarsTransaction", () => {
   it("maps core fields and flags", () => {
     const tx = new Api.StarsTransaction({
       id: "tx-1",
-      stars: new Api.StarsAmount({ amount: bigInt(500), nanos: 0 }),
+      amount: new Api.StarsAmount({ amount: bigInt(500), nanos: 0 }),
       date: 1710000000,
       peer: new Api.StarsTransactionPeerAppStore(),
       refund: true,
@@ -105,7 +105,7 @@ describe("summarizeStarsSubscription", () => {
     });
     const out = summarizeStarsSubscription(sub);
     assert.strictEqual(out.id, "sub-1");
-    assert.deepStrictEqual(out.peer, { kind: "channel", id: "100" });
+    assert.deepStrictEqual(out.peer, { kind: "channel", id: "-100100" });
     assert.strictEqual(out.untilDate, 1720000000);
     assert.deepStrictEqual(out.pricing, { period: 2592000, amount: "150" });
     assert.strictEqual(out.canceled, true);
@@ -122,7 +122,7 @@ describe("summarizeStarsStatus", () => {
       history: [
         new Api.StarsTransaction({
           id: "t1",
-          stars: new Api.StarsAmount({ amount: bigInt(10), nanos: 0 }),
+          amount: new Api.StarsAmount({ amount: bigInt(10), nanos: 0 }),
           date: 1,
           peer: new Api.StarsTransactionPeerPremiumBot(),
         }),

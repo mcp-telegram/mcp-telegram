@@ -67,7 +67,7 @@ Sessions can expire if:
 **Checklist:**
 1. Did you restart your MCP client after adding the config?
 2. Is the config JSON valid? (common: trailing comma, wrong path)
-3. Is Node.js 18+ installed? (`node --version`)
+3. Is Node.js 22+ installed? (`node --version`)
 4. Try running manually: `TELEGRAM_API_ID=X TELEGRAM_API_HASH=Y npx @overpod/mcp-telegram` — check for errors
 
 ## npx Runs Old Version

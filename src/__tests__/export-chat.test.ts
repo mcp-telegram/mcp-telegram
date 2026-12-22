@@ -18,7 +18,7 @@ import { it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import {
   buildDefaultExportPath,
   formatJsonlRecord,

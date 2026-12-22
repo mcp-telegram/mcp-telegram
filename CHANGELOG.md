@@ -5,6 +5,67 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.51.3](https://github.com/mcp-telegram/mcp-telegram/compare/v1.51.2...v1.51.3) (2026-12-22)
+
+
+### Fixed
+
+* **tools:** chat info no longer waits up to a minute for the description ([#171](https://github.com/mcp-telegram/mcp-telegram/issues/171)) ([68eefd2](https://github.com/mcp-telegram/mcp-telegram/commit/68eefd2105b815bf5dcc33954ee217836e7771bd))
+
+## [1.51.2](https://github.com/mcp-telegram/mcp-telegram/compare/v1.51.1...v1.51.2) (2026-12-22)
+
+
+### Fixed
+
+* **tools:** answer when a message has no link; chat search no longer waits for descriptions ([#169](https://github.com/mcp-telegram/mcp-telegram/issues/169)) ([fd334ba](https://github.com/mcp-telegram/mcp-telegram/commit/fd334ba9bc2369ad7d2fb963a77fe1723405ac3f))
+
+## [1.51.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.51.0...v1.51.1) (2026-12-22)
+
+
+### Fixed
+
+* **tools:** report messages without replies, discussion or voice as results ([#167](https://github.com/mcp-telegram/mcp-telegram/issues/167)) ([0f977af](https://github.com/mcp-telegram/mcp-telegram/commit/0f977afe7b074a6119595e9934e30a328c9ffd0a))
+
+## [1.51.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.50.1...v1.51.0) (2026-12-21)
+
+
+### Added
+
+* **ids:** print channels and groups as marked IDs, find numeric IDs beyond the first 100 dialogs ([#165](https://github.com/mcp-telegram/mcp-telegram/issues/165)) ([0779826](https://github.com/mcp-telegram/mcp-telegram/commit/077982636161b42f4d60c9025df89a6621f63c61))
+
+## [1.50.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.50.0...v1.50.1) (2026-12-21)
+
+
+### Fixed
+
+* **tools:** report join requests, non-membership and chats without topics as results; never re-press a button on BOT_RESPONSE_TIMEOUT ([#163](https://github.com/mcp-telegram/mcp-telegram/issues/163)) ([f677e28](https://github.com/mcp-telegram/mcp-telegram/commit/f677e287542cb6ef9cb8f6eb3faafe6273856b31))
+
+## [1.50.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.49.1...v1.50.0) (2026-12-21)
+
+
+### Added
+
+* **client:** move from GramJS to teleproto (TL layer 237) ([#155](https://github.com/mcp-telegram/mcp-telegram/issues/155)) ([89775e4](https://github.com/mcp-telegram/mcp-telegram/commit/89775e4506cfde59ae7b28c863ce7aa59ec5f241))
+
+
+### Notes
+
+* The MTProto client is now [teleproto](https://github.com/sanyok12345/teleproto) 1.237.0 (TL layer 237) instead of GramJS, which is archived. Existing session files keep working.
+* `TELEGRAM_USE_WSS=true` now connects over WebSocket (`wss://`, port 443). Plain TCP already uses port 443 by default.
+* Helpers exported from `./service` that take TL objects now expect teleproto objects; `summarizeSavedMusic` also accepts the previous `{ count, documents }` shape.
+* RPC error messages keep the GramJS format (`400: CODE (caused by …)`), with teleproto's description appended.
+
+### Documentation
+
+* require Node.js 22 or later, as CI tests ([#161](https://github.com/mcp-telegram/mcp-telegram/issues/161)) ([0bf47f4](https://github.com/mcp-telegram/mcp-telegram/commit/0bf47f4e641fa2a425483e63449ef10226a336d7))
+
+## [1.49.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.49.0...v1.49.1) (2026-12-21)
+
+
+### Fixed
+
+* **deps:** refresh MCP SDK, TypeScript and dev tooling ([#158](https://github.com/mcp-telegram/mcp-telegram/issues/158)) ([4cc31e8](https://github.com/mcp-telegram/mcp-telegram/commit/4cc31e86b5af03fc1349d11ab086b9a6c977f02a))
+
 ## [1.49.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.48.3...v1.49.0) (2026-12-10)
 
 

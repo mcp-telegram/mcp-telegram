@@ -1,5 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
+import { FloodWaitError } from "teleproto/errors/index.js";
 import { extractFloodWaitSeconds, RateLimiter } from "../rate-limiter.js";
 
 /**
@@ -32,6 +33,17 @@ describe("extractFloodWaitSeconds", () => {
   it("reads the wait from a GramJS FloodWaitError object", () => {
     const err = gramJsFloodWaitError(358);
     assert.strictEqual(extractFloodWaitSeconds(err, "FLOOD"), 358);
+  });
+
+  it("reads the wait from a real teleproto FloodWaitError", () => {
+    const err = new FloodWaitError({ request: new Error("folders.EditPeerFolders"), capture: 358 } as never);
+    const errorMessage = (err as { errorMessage?: string }).errorMessage || err.message;
+    assert.strictEqual(extractFloodWaitSeconds(err, errorMessage), 358);
+  });
+
+  it("reads the wait from teleproto's wording when only the message survives", () => {
+    const err = new Error("Please wait 12 seconds before repeating the action. (caused by messages.SendMessage)");
+    assert.strictEqual(extractFloodWaitSeconds(err, err.message), 12);
   });
 
   it("still reads the wait from a raw FLOOD_WAIT_N string", () => {

@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { TelegramService } from "../telegram-client.js";
+import { NO_TOPICS_TEXT, type TelegramService } from "../telegram-client.js";
 import {
   fail,
   formatMedia,
@@ -156,7 +156,7 @@ export function registerExtraTools(server: McpServer, telegram: TelegramService)
             return `# ${t.title} (id: ${t.id})${flagStr}${unread}`;
           })
           .join("\n");
-        return ok(text || "No topics found");
+        return ok(text || NO_TOPICS_TEXT);
       } catch (e) {
         return fail(e);
       }

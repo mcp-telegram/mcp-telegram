@@ -20,7 +20,7 @@ features:
     details: 下载一个文件即可运行。无需 Node.js、npm 或包管理器。支持 Linux、macOS 和 Windows。
   - icon: ⚡
     title: MTProto 协议
-    details: 通过 GramJS 直接访问 Telegram 原生协议。完整的个人账户功能 — 无机器人限制。
+    details: 通过 teleproto 直接访问 Telegram 原生协议。完整的个人账户功能 — 无机器人限制。
   - icon: 🔧
     title: 全面的工具集
     details: 发送消息、搜索聊天、管理群组、发送贴纸、处理联系人、控制隐私 — 全部通过自然语言。

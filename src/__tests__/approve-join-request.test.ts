@@ -1,7 +1,8 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
+import { getInputPeer } from "teleproto/Utils.js";
 import { TelegramService } from "../telegram-client.js";
 
 function makeService(entity: unknown, user: unknown, invocations: unknown[]): TelegramService {
@@ -11,6 +12,9 @@ function makeService(entity: unknown, user: unknown, invocations: unknown[]): Te
       return undefined;
     },
     getEntity: async (_id: string) => user,
+    getDialogs: async () => [],
+    // Like teleproto: the same lookup as getEntity, as an input peer.
+    getInputEntity: async () => getInputPeer(user as Api.User),
   };
   const service = new TelegramService(1, "hash");
   const internals = service as unknown as {

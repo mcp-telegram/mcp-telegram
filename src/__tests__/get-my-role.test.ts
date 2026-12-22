@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { TelegramService } from "../telegram-client.js";
 
 /**
@@ -86,7 +86,7 @@ describe("getMyRole", () => {
       "InputUserSelf cannot be cast to InputPeer and fails at serialization time",
     );
     assert.equal(result.role, "admin");
-    assert.equal(result.chatId, "777");
+    assert.equal(result.chatId, "-100777");
     assert.equal(result.chatName, "Test Channel");
   });
 

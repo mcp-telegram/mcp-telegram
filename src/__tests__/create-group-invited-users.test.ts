@@ -1,8 +1,8 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { FloodWaitError } from "telegram/errors/index.js";
-import { Api } from "telegram/tl/index.js";
+import { FloodWaitError } from "teleproto/errors/index.js";
+import { Api } from "teleproto/tl/index.js";
 import { TelegramService } from "../telegram-client.js";
 
 /**
@@ -49,6 +49,11 @@ function makeService(
   internals.client = {
     invoke: invokeImpl,
     getEntity: opts.getEntity ?? (async () => makeUser(777)),
+    // A numeric invitee goes through the resolver: teleproto knows no such number here.
+    getDialogs: async () => [],
+    getInputEntity: async () => {
+      throw new Error("Could not find the input entity");
+    },
   };
   internals.connected = true;
   internals.resolveChat = async () => opts.entity;
@@ -68,7 +73,7 @@ describe("createGroup unwraps messages.InvitedUsers", () => {
 
     const result = await service.createGroup({ title: "Test Group", users: ["@someone"] });
 
-    assert.equal(result.id, "1234");
+    assert.equal(result.id, "-1234");
     assert.equal(result.type, "group");
     assert.equal(result.missingInvitees, undefined);
   });
@@ -84,7 +89,7 @@ describe("createGroup unwraps messages.InvitedUsers", () => {
 
     const result = await service.createGroup({ title: "Partial Group", users: ["@someone"] });
 
-    assert.equal(result.id, "555");
+    assert.equal(result.id, "-555");
     assert.deepEqual(result.missingInvitees, ["999"]);
   });
 
@@ -96,7 +101,7 @@ describe("createGroup unwraps messages.InvitedUsers", () => {
 
     const result = await service.createGroup({ title: "Legacy", users: ["@someone"] });
 
-    assert.equal(result.id, "77");
+    assert.equal(result.id, "-77");
   });
 
   it("keeps throwing when no chat came back at all", async () => {
@@ -220,7 +225,7 @@ describe("createGroup reports invite failures instead of failing a created group
       supergroup: true,
     });
 
-    assert.equal(result.id, "9001");
+    assert.equal(result.id, "-1009001");
     assert.equal(result.type, "supergroup");
     assert.deepEqual(invitedIds, ["101"], "the valid user is still invited after the batch failed");
     assert.deepEqual(result.notInvited, [
@@ -268,8 +273,29 @@ describe("createGroup reports invite failures instead of failing a created group
 
     const result = await service.createGroup({ title: "Basic", users: ["@friend", "@ghost"] });
 
-    assert.equal(result.id, "4242");
+    assert.equal(result.id, "-4242");
     assert.deepEqual(result.notInvited, [{ user: "@ghost", reason: "user not found" }]);
+  });
+
+  it("treats an unknown numeric invitee as not found and still invites the others", async () => {
+    // Review r4: the resolver's "Cannot find chat" must count as "user not found".
+    const created = makeChat(4243, "Basic");
+    let invited: unknown[] = [];
+    const service = makeService(
+      async (req) => {
+        if (req instanceof Api.messages.CreateChat) invited = req.users;
+        return new Api.messages.InvitedUsers({
+          updates: new Api.Updates({ updates: [], users: [], chats: [created], date: 0, seq: 0 }),
+          missingInvitees: [],
+        });
+      },
+      { getEntity },
+    );
+
+    const result = await service.createGroup({ title: "Basic", users: ["404", "@friend"] });
+
+    assert.deepEqual(result.notInvited, [{ user: "404", reason: "user not found" }]);
+    assert.equal(invited.length, 1);
   });
   it("stops on an account-wide error instead of retrying user by user, and keeps the wait", async () => {
     const channel = makeChannel(9003, "Flooded");
@@ -290,7 +316,7 @@ describe("createGroup reports invite failures instead of failing a created group
 
     const result = await service.createGroup({ title: "Flooded", users: ["@friend", "@somebot"], supergroup: true });
 
-    assert.equal(result.id, "9003");
+    assert.equal(result.id, "-1009003");
     assert.equal(inviteCalls, 1, "a flood wait must not trigger per-user retries");
     assert.deepEqual(result.notInvited, [
       { user: "@friend", reason: "FLOOD_WAIT_3600" },

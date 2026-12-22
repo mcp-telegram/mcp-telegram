@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import bigInt from "big-integer";
-import { Api } from "telegram/tl/index.js";
+import { Api } from "teleproto/tl/index.js";
 import {
   summarizeAllStories,
   summarizePeerStories,
@@ -11,6 +11,7 @@ import {
   summarizeStoryViewsList,
   TelegramService,
 } from "../telegram-client.js";
+import { markedPeerId } from "../telegram-helpers.js";
 
 interface Internals {
   client: unknown;
@@ -23,6 +24,10 @@ function makeService(invocations: unknown[], responder: (req: unknown) => unknow
       invocations.push(req);
       return responder(req);
     },
+    // Like teleproto's cache: a numeric ID it knows comes back as an input peer with access hash.
+    getInputEntity: async (peer: unknown) => numericInputPeer(peer),
+    // teleproto's session holds the peers these stories belong to.
+    session: { getInputEntity: (peer: unknown) => numericInputPeer(markedPeerId(peer as Api.TypePeer)) },
   };
   const service = new TelegramService(1, "hash");
   const internals = service as unknown as Internals;
@@ -30,6 +35,16 @@ function makeService(invocations: unknown[], responder: (req: unknown) => unknow
   internals.connected = true;
   return service;
 }
+
+/** The input peer teleproto's cache would give for a known numeric ID. */
+function numericInputPeer(peer: unknown): unknown {
+  const id = String(peer);
+  if (/^-100\d+$/.test(id)) return new Api.InputPeerChannel({ channelId: bigInt(id.slice(4)), accessHash: bigInt(1) });
+  if (/^\d+$/.test(id)) return new Api.InputPeerUser({ userId: bigInt(id), accessHash: bigInt(1) });
+  return peer;
+}
+
+const isInputUser42 = (peer: unknown) => peer instanceof Api.InputPeerUser && peer.userId.toString() === "42";
 
 function makeActiveStory(id: number, opts: Partial<{ caption: string; views: number; reactions: number }> = {}) {
   return new Api.StoryItem({
@@ -128,7 +143,7 @@ describe("summarizeAllStories", () => {
     assert.strictEqual(out.count, 1);
     assert.strictEqual(out.state, "next-token");
     assert.strictEqual(out.peerStories.length, 1);
-    assert.deepStrictEqual(out.peerStories[0].peer, { kind: "channel", id: "500" });
+    assert.deepStrictEqual(out.peerStories[0].peer, { kind: "channel", id: "-100500" });
     assert.strictEqual(out.peerStories[0].stories[0].caption, "ch-story");
   });
 });
@@ -207,7 +222,7 @@ describe("TelegramService.getPeerStories", () => {
       | Api.stories.GetPeerStories
       | undefined;
     assert.ok(call);
-    assert.strictEqual(call.peer, "42");
+    assert.ok(isInputUser42(call.peer), "numeric ID resolved to its input peer, not passed on raw");
     assert.ok(out);
     assert.deepStrictEqual(out?.peer, { kind: "user", id: "42" });
     assert.strictEqual(out?.maxReadId, 5);
@@ -277,7 +292,7 @@ describe("TelegramService.getStoriesById", () => {
       | Api.stories.GetStoriesByID
       | undefined;
     assert.ok(call);
-    assert.strictEqual(call.peer, "42");
+    assert.ok(isInputUser42(call.peer), "numeric ID resolved to its input peer, not passed on raw");
     assert.deepStrictEqual(call.id, [7, 8]);
     assert.strictEqual(out.count, 1);
     assert.strictEqual(out.stories[0].id, 7);
@@ -341,7 +356,7 @@ describe("summarizeStoryView", () => {
     const out = summarizeStoryView(view);
     assert.strictEqual(out.kind, "publicRepost");
     if (out.kind !== "publicRepost") throw new Error("wrong kind");
-    assert.deepStrictEqual(out.peer, { kind: "channel", id: "900" });
+    assert.deepStrictEqual(out.peer, { kind: "channel", id: "-100900" });
     assert.strictEqual(out.storyId, 44);
   });
 });
@@ -407,7 +422,7 @@ describe("TelegramService.getStoryViewsList", () => {
       | Api.stories.GetStoryViewsList
       | undefined;
     assert.ok(call);
-    assert.strictEqual(call.peer, "42");
+    assert.ok(isInputUser42(call.peer), "numeric ID resolved to its input peer, not passed on raw");
     assert.strictEqual(call.id, 99);
     assert.strictEqual(call.q, "alice");
     assert.strictEqual(call.justContacts, true);

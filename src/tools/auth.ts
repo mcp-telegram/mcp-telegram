@@ -33,18 +33,33 @@ export function registerAuthTools(server: McpServer, telegram: TelegramService) 
     async () => {
       let qrDataUrl = "";
 
-      const loginPromise = telegram.startQrLogin((dataUrl) => {
-        qrDataUrl = dataUrl;
+      // Handle a rejection right away: the result is only awaited after the QR wait below,
+      // and an unhandled rejection in that window would take the whole server down.
+      const loginPromise = telegram
+        .startQrLogin((dataUrl) => {
+          qrDataUrl = dataUrl;
+        })
+        .catch((e: unknown) => ({ success: false, message: (e as Error)?.message ?? String(e) }));
+
+      let settled: { success: boolean; message: string } | undefined;
+      void loginPromise.then((result) => {
+        settled = result;
       });
 
-      // Wait for first QR to be generated
+      // Wait for first QR to be generated, or for the login to fail before showing one
       const startTime = Date.now();
-      while (!qrDataUrl && Date.now() - startTime < 15000) {
+      while (!qrDataUrl && !settled && Date.now() - startTime < 15000) {
         await new Promise((r) => setTimeout(r, 500));
       }
 
       if (!qrDataUrl) {
-        return fail(new Error("Failed to generate QR code"));
+        return fail(
+          new Error(
+            settled && !settled.success
+              ? `Failed to generate QR code - ${settled.message}`
+              : "Failed to generate QR code",
+          ),
+        );
       }
 
       // Login continues in background

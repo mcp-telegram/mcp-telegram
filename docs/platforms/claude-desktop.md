@@ -55,7 +55,7 @@ You can login directly through Claude Desktop — no terminal needed:
 
 ## Setup with npx (Alternative)
 
-If you have Node.js 18+ installed:
+If you have Node.js 22+ installed:
 
 ```json
 {

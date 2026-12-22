@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.52.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.52.0...v1.52.1) (2026-12-22)
+
+
+### Fixed
+
+* **messages:** show polls and other attachments without a file instead of an empty message ([#176](https://github.com/mcp-telegram/mcp-telegram/issues/176)) ([b335ea7](https://github.com/mcp-telegram/mcp-telegram/commit/b335ea7d602dc99487515c4c3583fe58e45ebf24))
+
 ## [1.52.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.51.4...v1.52.0) (2026-12-22)
 
 

@@ -44,14 +44,28 @@ export function oneLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** Quoted, so an option that contains a separator cannot pass for two: votes go by position. */
+function quoted(text: string): string {
+  return JSON.stringify(sanitize(oneLineThirdParty(text)));
+}
+
 /**
- * Format a message media descriptor like: [photo], [document: a.pdf], [webpage: Title | Instant View: ...].
- * Instant View text comes from a third-party page, so it is labelled and kept on one line.
+ * Format a message media descriptor like: [photo], [document: a.pdf], [poll: "Question" | options: "A", "B"],
+ * [webpage: Title | Instant View: ...]. All of it is written by others, so it stays on one line and Instant
+ * View text is labelled.
  */
-export function formatMedia(media?: { type: string; fileName?: string; title?: string; text?: string }): string {
+export function formatMedia(media?: {
+  type: string;
+  fileName?: string;
+  title?: string;
+  text?: string;
+  options?: string[];
+}): string {
   if (!media) return "";
-  const parts = [oneLineThirdParty(media.fileName ?? media.title ?? "")];
+  const name = media.fileName ?? media.title ?? "";
+  const parts = [media.options ? quoted(name) : oneLineThirdParty(name)];
   if (media.text) parts.push(`Instant View: ${oneLineThirdParty(media.text)}`);
+  if (media.options?.length) parts.push(`options: ${media.options.map(quoted).join(", ")}`);
   const details = parts.filter(Boolean).join(" | ");
   return ` [${media.type}${details ? `: ${details}` : ""}]`;
 }

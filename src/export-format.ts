@@ -145,6 +145,7 @@ export function formatJsonlRecord(msg: ExportMessageRecord): string {
       fileName: media.fileName === undefined ? undefined : sanitize(media.fileName),
       title: media.title === undefined ? undefined : sanitize(media.title),
       text: media.text === undefined ? undefined : sanitize(media.text),
+      options: media.options?.map(sanitize),
     },
     reactions: reactions?.length ? reactions.map((r) => ({ ...r, emoji: sanitize(r.emoji) })) : undefined,
   };

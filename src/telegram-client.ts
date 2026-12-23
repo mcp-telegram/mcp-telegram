@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { chmod, open, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { open, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1000,12 +1000,31 @@ function mergePollResults(
   });
 }
 
+/** A connect() older than this is taken for hung, and the next caller starts a new one. */
+const CONNECT_JOIN_LIMIT_MS = 60_000;
+const ACCOUNT_CHANGED_ERROR = "The Telegram account changed while connecting. Nothing was done, try again.";
+
+/** One run of connect(), shared by everyone who asked for a connection meanwhile. */
+type ConnectAttempt = {
+  startedAt: number;
+  /** Taken for hung: it may still finish, but the next caller starts a new one. */
+  suspect: boolean;
+  /** "replaced" when the attempt lost its client to another one and has no verdict of its own. */
+  result: Promise<boolean | "replaced">;
+};
+
 export class TelegramService {
   private client: TelegramClient | null = null;
   private apiId: number;
   private apiHash: string;
   private sessionString = "";
   private connected = false;
+  /** The connect() in progress. Parallel callers share it instead of building a second client. */
+  private connecting: ConnectAttempt | null = null;
+  /** Changes whenever the current client is dropped, so an attempt can tell it was replaced. */
+  private connectionEpoch = 0;
+  /** Changes when another login takes over, so a call made for the old account does not go on. */
+  private accountEpoch = 0;
   private sessionPath: string;
   private readonly clientInfo: ReturnType<typeof resolveClientInfo>;
   private rateLimiter = new RateLimiter();
@@ -1058,15 +1077,17 @@ export class TelegramService {
     this.clientInfo = resolveClientInfo(options?.clientInfo);
   }
 
+  // The session file is read, written and removed without yielding: a logout or a login landing
+  // between those steps would bring back the old session or lose the new one.
   async loadSession(): Promise<boolean> {
     // Try current session path
     if (existsSync(this.sessionPath)) {
-      const raw = (await readFile(this.sessionPath, "utf-8")).trim();
+      const raw = readFileSync(this.sessionPath, "utf-8").trim();
       if (this.isValidSessionString(raw)) {
         this.sessionString = raw;
         // Fix permissions on existing files
         try {
-          await chmod(this.sessionPath, 0o600);
+          chmodSync(this.sessionPath, 0o600);
         } catch {
           // Best-effort hardening: the session is already loaded and usable, so a
           // filesystem that refuses chmod (mounted volume, Windows) must not fail login.
@@ -1076,13 +1097,13 @@ export class TelegramService {
     }
     // Migrate from legacy path (inside node_modules / package root)
     if (this.sessionPath === DEFAULT_SESSION_FILE && existsSync(LEGACY_SESSION_FILE)) {
-      const raw = (await readFile(LEGACY_SESSION_FILE, "utf-8")).trim();
+      const raw = readFileSync(LEGACY_SESSION_FILE, "utf-8").trim();
       if (this.isValidSessionString(raw)) {
         this.sessionString = raw;
         ensureSessionDir(this.sessionPath);
-        await writeFile(this.sessionPath, raw, { encoding: "utf-8", mode: 0o600 });
+        writeFileSync(this.sessionPath, raw, { encoding: "utf-8", mode: 0o600 });
         try {
-          await unlink(LEGACY_SESSION_FILE);
+          unlinkSync(LEGACY_SESSION_FILE);
         } catch {
           // Best-effort cleanup: migration to the new path already succeeded, so a
           // leftover legacy file is cosmetic and must not fail the migration.
@@ -1099,6 +1120,12 @@ export class TelegramService {
 
   /** Set session string in memory (for programmatic / hosted use) */
   setSessionString(session: string): void {
+    if (session !== this.sessionString) {
+      this.accountEpoch++;
+      this.lastError = "";
+      // An attempt in progress is about the previous account: its failure must not clear this one.
+      if (this.connecting) void this.dropDeadClient();
+    }
     this.sessionString = session;
   }
 
@@ -1107,11 +1134,11 @@ export class TelegramService {
     return this.sessionString;
   }
 
-  private async saveSession(session: string): Promise<void> {
+  private saveSession(session: string): void {
     this.sessionString = session;
     try {
       ensureSessionDir(this.sessionPath);
-      await writeFile(this.sessionPath, session, { encoding: "utf-8", mode: 0o600 });
+      writeFileSync(this.sessionPath, session, { encoding: "utf-8", mode: 0o600 });
     } catch {
       // File write may fail in containerized environments — session string is still in memory
     }
@@ -1143,6 +1170,8 @@ export class TelegramService {
    * fresh sender. No-op when there is no client.
    */
   private async dropDeadClient(): Promise<void> {
+    this.connectionEpoch++;
+    this.connecting = null;
     const dead = this.client;
     this.connected = false;
     this.client = null;
@@ -1164,9 +1193,12 @@ export class TelegramService {
    * past its budget), so recovery doesn't have to wait for GramJS to notice.
    */
   markUnhealthy(reason: string): void {
-    if (!this.connected && !this.client) return;
+    if (!this.connected && !this.client && !this.connecting) return;
     this.lastError = `Connection marked unhealthy: ${reason}`;
     this.connected = false;
+    // An attempt that hangs must not be what the next caller waits for. It is not cut short:
+    // if nobody replaces it, its verdict (above all "session revoked") still counts.
+    if (this.connecting) this.connecting.suspect = true;
   }
 
   /**
@@ -1192,77 +1224,141 @@ export class TelegramService {
     );
   }
 
+  /**
+   * Connect, or join the attempt already in progress. Two attempts at once used to build two
+   * clients on one auth key: either the first stayed alive with nobody left to close it, or each
+   * destroyed the other's and both callers were told "not connected".
+   */
   async connect(): Promise<boolean> {
+    const outcome = await this.obtainConnection(false);
+    if (outcome !== "replaced") return outcome;
+    // The newer connection is not theirs: these callers may already have been reported as timed
+    // out, and going on now would send the message a second time, after its retry.
+    this.lastError ||= "The connection was restarted meanwhile. Try again.";
+    return false;
+  }
+
+  /**
+   * Connect in order to log out. False means that Telegram cannot be reached, and the caller may
+   * erase the session without revoking it. So the attempt is its own, not one that is failing
+   * for somebody else, and losing it to a newer call is an error.
+   */
+  async connectToLogOut(): Promise<boolean> {
+    const outcome = await this.obtainConnection(true);
+    if (outcome === "replaced") throw new Error("Another call restarted the connection. Nothing was done, try again.");
+    return outcome;
+  }
+
+  private async obtainConnection(own: boolean): Promise<boolean | "replaced"> {
     if (this.connected && this.client && !this.isTransportDead()) return true;
 
+    const account = this.accountEpoch;
+    const current = this.connecting;
+    const hung = current && (current.suspect || performance.now() - current.startedAt >= CONNECT_JOIN_LIMIT_MS);
+    const outcome = await (current && !hung && !own ? current : this.startAttempt()).result;
+    // Not `false`: the caller would go on (telegram-logout does) and act on the new account.
+    if (account !== this.accountEpoch) throw new Error(ACCOUNT_CHANGED_ERROR);
+    return outcome;
+  }
+
+  private startAttempt(): ConnectAttempt {
+    const result = this.openClient().finally(() => {
+      if (this.connecting === attempt) this.connecting = null;
+    });
+    const attempt: ConnectAttempt = { startedAt: performance.now(), suspect: false, result };
+    this.connecting = attempt;
+    return attempt;
+  }
+
+  /** One attempt. Once replaced (the epoch moved on) it only cleans up after itself. */
+  private async openClient(): Promise<boolean | "replaced"> {
     // Either we were never connected, or the flag is stale and the sender underneath is
     // dead. Drop whatever is there before building a new client, otherwise the old sender
     // leaks and its update loop keeps spinning on timeouts alongside the new one.
-    await this.dropDeadClient();
+    const dropped = this.dropDeadClient();
+    const epoch = this.connectionEpoch;
+    await dropped;
+    if (epoch !== this.connectionEpoch) return "replaced";
 
     if (!this.sessionString) {
       const loaded = await this.loadSession();
+      if (epoch !== this.connectionEpoch) return "replaced";
       if (!loaded) return false;
     }
 
+    let client: TelegramClient;
     try {
-      this.client = this.createClient(new StringSession(this.sessionString));
+      client = this.createClient(new StringSession(this.sessionString));
     } catch (err: unknown) {
       // Bad TELEGRAM_PROXY_* settings throw while the client is built, before any network.
       this.lastError = `Connection error: ${(err as Error)?.message ?? String(err)}`;
       return false;
     }
+    this.client = client;
 
+    let verified = false;
+    let failure: { errorMessage?: string; message?: string } | undefined;
     try {
-      await this.client.connect();
+      await client.connect();
       // Verify session is still valid
-      await this.client.getMe();
-      this.connected = true;
-      return true;
+      if (epoch === this.connectionEpoch) await client.getMe();
+      verified = true;
     } catch (err: unknown) {
-      const error = err as { errorMessage?: string; message?: string };
-      const msg = error.errorMessage || error.message || "";
+      failure = err as typeof failure;
+    }
 
-      // Auth revoked — delete invalid session
-      if (msg === "AUTH_KEY_UNREGISTERED" || msg === "SESSION_REVOKED" || msg === "USER_DEACTIVATED") {
-        await this.clearSession();
-        this.lastError = "Session revoked. Run telegram-login to re-authenticate.";
-      }
-      // Network error — keep session, just report
-      else if (
-        msg.includes("TIMEOUT") ||
-        msg.includes("ECONNREFUSED") ||
-        msg.includes("ENETUNREACH") ||
-        msg.includes("ENOTFOUND") ||
-        msg.includes("network")
-      ) {
-        this.lastError = `Network error: ${msg}. Run telegram-status to retry connection.`;
-      }
-      // Unknown error
-      else {
-        this.lastError = `Connection error: ${msg}`;
-      }
+    if (epoch !== this.connectionEpoch) {
+      // Destroyed again in case it came up after the first destroy(). Its error, if any, is
+      // not about the current client.
+      void client.destroy().catch(() => {});
+      return "replaced";
+    }
+    if (verified) {
+      this.connected = true;
+      // An old "session revoked" must not be taken for the reason of a later failure.
+      this.lastError = "";
+      return true;
+    }
 
-      // destroy(), not disconnect(): GramJS only stops the client's update loop when
-      // `_destroyed` is set, and a merely disconnected client keeps pinging, failing and
-      // calling `_handleReconnect` -> getMe() forever. Before this fix the auth-error branch
-      // above had already nulled `this.client` (via clearSession), so the old
-      // `this.client.disconnect()` threw a swallowed TypeError and the client was never torn
-      // down at all: every revoked session left a zombie retrying AUTH_KEY_UNREGISTERED
-      // (users.GetUsers) against Telegram until the process restarted. dropDeadClient()
-      // swallows destroy() failures, so the lastError recorded above is never masked.
-      await this.dropDeadClient();
+    // Both branches destroy(), not disconnect(): GramJS only stops the client's update loop when
+    // `_destroyed` is set, and a merely disconnected client keeps pinging, failing and
+    // calling `_handleReconnect` -> getMe() forever. Every revoked session used to leave such a
+    // zombie retrying AUTH_KEY_UNREGISTERED (users.GetUsers) until the process restarted.
+    const msg = failure?.errorMessage || failure?.message || String(failure);
+    // Auth revoked: delete invalid session
+    if (msg === "AUTH_KEY_UNREGISTERED" || msg === "SESSION_REVOKED" || msg === "USER_DEACTIVATED") {
+      this.lastError = "Session revoked. Run telegram-login to re-authenticate.";
+      await this.clearSession();
       return false;
     }
+    // Network error: keep session, just report
+    if (
+      msg.includes("TIMEOUT") ||
+      msg.includes("ECONNREFUSED") ||
+      msg.includes("ENETUNREACH") ||
+      msg.includes("ENOTFOUND") ||
+      msg.includes("network")
+    ) {
+      this.lastError = `Network error: ${msg}. Run telegram-status to retry connection.`;
+    }
+    // Unknown error
+    else {
+      this.lastError = `Connection error: ${msg}`;
+    }
+    await this.dropDeadClient();
+    return false;
   }
 
   async clearSession(): Promise<void> {
-    // Destroy, never just drop the reference: an orphaned GramJS client keeps its update
-    // loop and auto-reconnect running with nobody left to stop it.
-    await this.dropDeadClient();
+    // The string and the file go first and together, so nothing can load the old session
+    // while the client is closing, and a login finishing meanwhile keeps its own.
     this.sessionString = "";
-    if (existsSync(this.sessionPath)) {
-      await unlink(this.sessionPath);
+    try {
+      if (existsSync(this.sessionPath)) unlinkSync(this.sessionPath);
+    } finally {
+      // Destroy, never just drop the reference: an orphaned GramJS client keeps its update
+      // loop and auto-reconnect running with nobody left to stop it.
+      await this.dropDeadClient();
     }
   }
 
@@ -1280,6 +1376,7 @@ export class TelegramService {
     // Tear the client down whatever the flag says. It used to require `this.connected`,
     // but markUnhealthy() and a stale transport both clear the flag while leaving the
     // client (and its update loop) alive, so disconnecting such a service leaked it.
+    if (this.connecting) this.lastError = "Connection was closed while connecting. Try again.";
     await this.dropDeadClient();
   }
 
@@ -1293,17 +1390,20 @@ export class TelegramService {
   async logOut(): Promise<boolean> {
     const wipeLocalOrThrow = async () => {
       await this.clearSession();
-      if (existsSync(this.sessionPath)) {
+      // A login finishing meanwhile leaves its own file, which is not a failure.
+      if (!this.sessionString && existsSync(this.sessionPath)) {
         throw new Error(`Local session file still present after clearSession: ${this.sessionPath}`);
       }
     };
 
     if (!this.client || !this.connected) {
       if (existsSync(this.sessionPath)) await wipeLocalOrThrow();
+      else if (this.client || this.connecting) await this.disconnect();
       return false;
     }
 
     const client = this.client;
+    const session = this.sessionString;
     let revoked = false;
     try {
       await client.invoke(new Api.auth.LogOut());
@@ -1318,7 +1418,12 @@ export class TelegramService {
       console.error("[telegram] client.destroy failed during logOut:", err);
     }
     // Already destroyed above — detach it so clearSession() does not destroy it twice.
-    this.client = null;
+    if (this.client === client) {
+      this.client = null;
+      this.connected = false;
+    }
+    // A login to another account may have finished while Telegram was answering: keep it.
+    if (this.sessionString && this.sessionString !== session) return revoked;
     await wipeLocalOrThrow();
     return revoked;
   }
@@ -1455,10 +1560,15 @@ export class TelegramService {
         const newSession = client.session.save() as unknown as string;
         // Persist FIRST, adopt SECOND — so if file write fails, in-memory state still
         // matches whatever's on disk; saveSession is try/catch-safe for Docker etc.
-        await this.saveSession(newSession);
+        this.saveSession(newSession);
         // Destroy the previous in-memory client to free its auth_key / socket.
         // Previously left dangling → accumulated orphan Telegram connections per relogin.
+        // No await up to the adoption: a connect() failing in between would clear this login.
         const oldClient = this.client;
+        this.accountEpoch++;
+        this.connectionEpoch++;
+        this.connecting = null;
+        this.lastError = "";
         this.client = client;
         this.connected = true;
         this.entityCache.clear();

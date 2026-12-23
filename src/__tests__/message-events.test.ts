@@ -135,6 +135,7 @@ describe("service messages say what happened", () => {
       );
     }
     assert.equal(messageLine({ ...line, sender: "[abc] Team", text: "hi" }), "[#7] [d] [abc] Team: hi");
+    assert.equal(messageLine({ ...line, sender: "[service] [x] Ann" }), "[#7] [d] (service) (x) Ann: ");
   });
 
   it("text cannot start an entry of its own", () => {

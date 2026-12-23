@@ -182,7 +182,7 @@ export async function requireConnection(telegram: TelegramService): Promise<stri
 function nameBesideMark(name: string): string {
   const line = oneLine(name);
   return /^\[\s*service\s*\]/i.test(line.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim())
-    ? line.replace("[", "(").replace("]", ")")
+    ? line.replace(/\[/g, "(").replace(/\]/g, ")")
     : line;
 }
 

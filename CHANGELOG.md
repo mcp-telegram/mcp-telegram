@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.53.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.52.1...v1.53.0) (2026-12-23)
+
+
+### Added
+
+* **messages:** return more than 100 replies, topic messages and global search results per call ([#179](https://github.com/mcp-telegram/mcp-telegram/issues/179)) ([2119ea0](https://github.com/mcp-telegram/mcp-telegram/commit/2119ea0c50bf6322d768ecc188af9f5d92f914b0))
+
 ## [1.52.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.52.0...v1.52.1) (2026-12-22)
 
 

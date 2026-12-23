@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.54.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.53.0...v1.54.0) (2026-12-23)
+
+
+### Added
+
+* **messages:** say what service messages and attachments hold ([#182](https://github.com/mcp-telegram/mcp-telegram/issues/182)) ([166a5d5](https://github.com/mcp-telegram/mcp-telegram/commit/166a5d544d7271c218587263afec461dd7e9ef03))
+
 ## [1.53.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.52.1...v1.53.0) (2026-12-23)
 
 

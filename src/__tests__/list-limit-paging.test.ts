@@ -122,6 +122,17 @@ describe("getReplies and getTopicMessages above one page", () => {
       assert.deepStrictEqual(ids(await call(thread(all).telegram, 150)), down(900, 150));
     });
 
+    it(`${name}: a small limit is filled past service messages`, async () => {
+      const all = [...down(1000, 60).map(service), ...down(900, 500).map((id) => message(id, T0))];
+      const { telegram, requests } = thread(all);
+      assert.deepStrictEqual(ids(await call(telegram, 50)), down(900, 50));
+      assert.strictEqual(requests.length, 3);
+      // A topic starts with a service message: a short page with it is still the end.
+      const short = thread([...down(5, 4).map((id) => message(id, T0)), service(1)]);
+      assert.deepStrictEqual(ids(await call(short.telegram, 20)), down(5, 4));
+      assert.strictEqual(short.requests.length, 1);
+    });
+
     it(`${name}: starts below offsetId`, async () => {
       const { telegram } = thread(down(1000, 1000).map((id) => message(id, T0)));
       assert.deepStrictEqual(ids(await call(telegram, 150, 500)), down(499, 150));
@@ -392,6 +403,16 @@ describe("searchGlobal goes on until an empty page", () => {
   it("past service messages", async () => {
     assert.deepStrictEqual((await find([...inSecond(99), service(5), ...older])).found, [...down(1000, 99), 2, 1]);
     assert.deepStrictEqual((await find([...down(400, 100).map(service), ...older])).found, [2, 1]);
+  });
+
+  it("past service messages with a small limit too", async () => {
+    const all = [...down(1000, 60).map(service), ...down(900, 100).map((id, i) => message(id, T0 - 1 - i))];
+    const { telegram, requests } = serve((req) => {
+      assert.ok(req instanceof Api.messages.SearchGlobal);
+      assert.ok(requests.length <= 10, "endless reading");
+      return (all as Api.Message[]).filter((m) => !req.maxDate || m.date < req.maxDate).slice(0, req.limit);
+    });
+    assert.deepStrictEqual(ids(await telegram.searchGlobal("q", 50)), down(900, 50));
   });
 
   it("but not below minDate", async () => {

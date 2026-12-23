@@ -694,6 +694,14 @@ function entityName(entity: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * Whether a full page holds fewer messages than asked for because of service entries: up to one
+ * page `limit` takes a single request, except here, where older messages would look like none.
+ */
+function lostToService(page: unknown[], messages: unknown[], wanted: number): boolean {
+  return messages.length < page.length && page.length >= Math.trunc(wanted);
+}
+
 type SenderNames = {
   learn: (result: Api.messages.TypeMessages) => void;
   of: (senderId: bigInt.BigInteger | undefined) => Promise<string>;
@@ -2671,9 +2679,10 @@ export class TelegramService {
       if (last === undefined || last <= 0 || (before > 0 && last >= before)) return found;
       names.learn(result);
       // Service messages are not returned, so they do not count towards the limit either.
-      found.push(...page.filter((m): m is Api.Message => m instanceof Api.Message));
-      if (!paged) return found;
-      if (found.length >= wanted) return found.slice(0, wanted);
+      const messages = page.filter((m): m is Api.Message => m instanceof Api.Message);
+      found.push(...messages);
+      if (found.length >= wanted) return wanted > 0 ? found.slice(0, wanted) : found;
+      if (!paged && !lostToService(page, messages, wanted)) return found;
       before = last;
     }
   }
@@ -3888,12 +3897,14 @@ export class TelegramService {
       const page = "messages" in result ? result.messages : [];
       // The cursor follows every dated entry, service messages too.
       let last = 0;
+      const listed: Api.Message[] = [];
       for (const m of page) {
-        if (m instanceof Api.Message) found.set(`${m.peerId ? markedPeerId(m.peerId) : ""}:${m.id}`, m);
+        if (m instanceof Api.Message) listed.push(m);
         if ("date" in m && m.date) last = m.date;
       }
+      for (const m of listed) found.set(`${m.peerId ? markedPeerId(m.peerId) : ""}:${m.id}`, m);
       // Only an empty page is the end: a short one may have older matches behind it.
-      if (!paged || !last || found.size >= wanted) break;
+      if (!last || found.size >= wanted || (!paged && !lostToService(page, listed, wanted))) break;
       // First the rest of that last second; if the page got no further than it, go past it.
       const next = before && last + 1 >= before ? last : last + 1;
       // The bound only goes down, so a server that ignores it cannot keep the loop alive.
@@ -3901,7 +3912,7 @@ export class TelegramService {
       before = next;
     }
 
-    const messages = paged ? [...found.values()].slice(0, wanted) : [...found.values()];
+    const messages = wanted > 0 ? [...found.values()].slice(0, wanted) : [...found.values()];
     const results = await Promise.all(
       messages.map(async (m) => {
         // Marked, like the chatsMap keys: a channel and a user can share the bare number

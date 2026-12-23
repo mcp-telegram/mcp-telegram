@@ -2656,7 +2656,8 @@ export class TelegramService {
     offsetId = 0,
   ): Promise<Api.Message[]> {
     const wanted = limit > MESSAGES_PAGE_MAX ? Math.trunc(limit) : limit;
-    const paged = wanted > MESSAGES_PAGE_MAX;
+    // Once a second page is needed, the reading goes on until it has enough or meets an empty page.
+    let paged = wanted > MESSAGES_PAGE_MAX;
     const found: Api.Message[] = [];
     let before = Math.trunc(offsetId);
     for (;;) {
@@ -2682,7 +2683,8 @@ export class TelegramService {
       const messages = page.filter((m): m is Api.Message => m instanceof Api.Message);
       found.push(...messages);
       if (found.length >= wanted) return wanted > 0 ? found.slice(0, wanted) : found;
-      if (!paged && !lostToService(page, messages, wanted)) return found;
+      paged ||= lostToService(page, messages, wanted);
+      if (!paged) return found;
       before = last;
     }
   }
@@ -3844,6 +3846,8 @@ export class TelegramService {
     const names = this.senderNames(client);
     const wanted = limit > MESSAGES_PAGE_MAX ? Math.trunc(limit) : limit;
     let size = Math.min(wanted, MESSAGES_PAGE_MAX);
+    // Once a second page is needed, the search goes on until it has enough or meets an empty page.
+    let paged = wanted > MESSAGES_PAGE_MAX;
     // Telegram takes zero and below as "no bound".
     let before = Math.max(0, Math.trunc(maxDate || 0));
     for (;;) {
@@ -3909,7 +3913,8 @@ export class TelegramService {
       for (const m of listed) found.set(`${m.peerId ? markedPeerId(m.peerId) : ""}:${m.id}`, m);
       // Only an empty page is the end: a short one may have older matches behind it.
       const widest = size === MESSAGES_PAGE_MAX;
-      if (!last || found.size >= wanted || (wanted <= MESSAGES_PAGE_MAX && !lostToService(page, listed, size))) break;
+      paged ||= lostToService(page, listed, wanted);
+      if (!paged || !last || found.size >= wanted) break;
       // Go on with the rest of that last second. When a page of the widest size holds that second
       // alone, asking again would return the same page: go past it.
       const next = widest && first === last ? last : last + 1;

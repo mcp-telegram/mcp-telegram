@@ -126,11 +126,21 @@ describe("getReplies and getTopicMessages above one page", () => {
       const all = [...down(1000, 60).map(service), ...down(900, 500).map((id) => message(id, T0))];
       const { telegram, requests } = thread(all);
       assert.deepStrictEqual(ids(await call(telegram, 50)), down(900, 50));
-      assert.strictEqual(requests.length, 3);
+      assert.strictEqual(requests.length, 2);
       // A topic starts with a service message: a short page with it is still the end.
       const short = thread([...down(5, 4).map((id) => message(id, T0)), service(1)]);
       assert.deepStrictEqual(ids(await call(short.telegram, 20)), down(5, 4));
       assert.strictEqual(short.requests.length, 1);
+    });
+
+    it(`${name}: a small limit goes on through short pages once it had to`, async () => {
+      let calls = 0;
+      const all = [...down(1000, 50).map(service), ...down(900, 100).map((id) => message(id, T0))];
+      const { telegram } = serve((req) => {
+        const { offsetId = 0, limit } = req as Api.messages.GetReplies;
+        return all.filter((m) => !offsetId || m.id < offsetId).slice(0, ++calls === 1 ? limit : 20);
+      });
+      assert.deepStrictEqual(ids(await call(telegram, 50)), down(900, 50));
     });
 
     it(`${name}: starts below offsetId`, async () => {
@@ -378,7 +388,7 @@ describe("searchGlobal goes on until an empty page", () => {
   const older = [message(2, T0 - 1), message(1, T0 - 2)];
   const inSecond = (count: number) => down(1000, count).map((id) => message(id, T0));
 
-  async function find(all: Api.TypeMessage[], pageMax = PAGE, minDate?: number) {
+  async function find(all: Api.TypeMessage[], pageMax = PAGE, minDate?: number, limit = 150) {
     const { telegram, requests } = serve((req) => {
       assert.ok(req instanceof Api.messages.SearchGlobal);
       assert.ok(requests.length <= 10, "endless reading");
@@ -387,7 +397,7 @@ describe("searchGlobal goes on until an empty page", () => {
         .filter((m) => (!req.maxDate || m.date < req.maxDate) && m.date >= req.minDate)
         .slice(0, Math.min(req.limit, pageMax));
     });
-    return { found: ids(await telegram.searchGlobal("q", 150, minDate)), requests };
+    return { found: ids(await telegram.searchGlobal("q", limit, minDate)), requests };
   }
 
   it("past a second with a page of matches or more", async () => {
@@ -434,6 +444,11 @@ describe("searchGlobal goes on until an empty page", () => {
       assert.deepStrictEqual(ids(await telegram.searchGlobal("q", 50, undefined, maxDate)), [...down(51, 49), 1]);
       assert.strictEqual(requests.length, 2);
     }
+  });
+
+  it("through short pages once a small limit had to go on", async () => {
+    const all = [...down(1000, 60).map(service), ...down(900, 50).map((id, i) => message(id, T0 - 1 - i))];
+    assert.deepStrictEqual((await find(all, 60, undefined, 50)).found, down(900, 50));
   });
 
   it("but not below minDate", async () => {

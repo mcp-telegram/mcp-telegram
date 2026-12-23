@@ -5,6 +5,7 @@ import {
   deleteMessagesText,
   messageLinkText,
   NO_DISCUSSION_TEXT,
+  NO_OLDER_REPLIES_TEXT,
   NO_REPLIES_TEXT,
   type TelegramService,
 } from "../telegram-client.js";
@@ -362,22 +363,23 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
         chatId: z.string().describe("Chat ID or username (channel or linked discussion group)"),
         messageId: z.number().describe("ID of the message whose replies to fetch"),
         limit: z.number().default(20).describe("Number of replies to return"),
+        offsetId: z.number().optional().describe("Reply ID to start from (for pagination): only older replies"),
       },
       annotations: READ_ONLY,
     },
-    async ({ chatId, messageId, limit }) => {
+    async ({ chatId, messageId, limit, offsetId }) => {
       const err = await requireConnection(telegram);
       if (err) return fail(new Error(err));
 
       try {
-        const messages = await telegram.getReplies(chatId, messageId, limit);
+        const messages = await telegram.getReplies(chatId, messageId, limit, offsetId);
         const text = messages
           .map(
             (m) =>
               `[#${m.id}] [${m.date}] ${oneLine(m.sender)}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`,
           )
           .join("\n\n");
-        return ok(text || NO_REPLIES_TEXT);
+        return ok(text || (offsetId ? NO_OLDER_REPLIES_TEXT : NO_REPLIES_TEXT));
       } catch (e) {
         return fail(e);
       }

@@ -613,6 +613,9 @@ export const BOT_RESPONSE_TIMEOUT_TEXT =
 export const NO_REPLIES_TEXT =
   "No replies: the message has none, does not exist, or cannot have a reply thread (threads exist in supergroups and under channel posts with comments). Read the chat with telegram-read-messages.";
 
+/** Tool text when get-replies finds none below `offsetId`: the thread itself may well have replies. */
+export const NO_OLDER_REPLIES_TEXT = "No replies older than this offsetId.";
+
 /** Tool text when a post has no discussion thread. */
 export const NO_DISCUSSION_TEXT =
   "No discussion thread: comments are not enabled for this post, or there is no post with this ID.";
@@ -680,6 +683,35 @@ function rpcCode(e: unknown): string | undefined {
   const code = (e as { errorMessage?: unknown })?.errorMessage;
   return typeof code === "string" ? code : undefined;
 }
+
+/** Display name of a message sender. */
+function entityName(entity: unknown): string | undefined {
+  if (entity instanceof Api.User) {
+    const name = [entity.firstName, entity.lastName].filter(Boolean).join(" ") || "Unknown";
+    return entity.username ? `${name} (@${entity.username})` : name;
+  }
+  if (entity instanceof Api.Channel || entity instanceof Api.Chat) return entity.title ?? "Group";
+  return undefined;
+}
+
+/**
+ * Whether a full page holds fewer messages than asked for because of service entries: up to one
+ * page `limit` takes a single request, except here, where older messages would look like none.
+ */
+function lostToService(page: unknown[], messages: unknown[], wanted: number): boolean {
+  return messages.length < page.length && page.length >= Math.trunc(wanted);
+}
+
+type SenderNames = {
+  learn: (result: Api.messages.TypeMessages) => void;
+  of: (senderId: bigInt.BigInteger | undefined) => Promise<string>;
+};
+
+/** Telegram returns at most this many messages per request, whatever `limit` asks for. */
+const MESSAGES_PAGE_MAX = 100;
+
+/** How many senders missing from the pages one listing asks for at a time. */
+const SENDER_LOOKUPS_MAX = 20;
 
 /** Whether Telegram refused messages.GetReplies because the message has no reply thread. */
 function isNoReplyThread(e: unknown, peer: Api.TypeInputPeer): boolean {
@@ -2611,11 +2643,109 @@ export class TelegramService {
     }, `deleteScheduledMessages in ${chatId}`);
   }
 
-  /** Replies to a message; empty when it has no reply thread (see isNoReplyThread). */
+  /**
+   * messages.GetReplies, newest first, in as many requests as `limit` needs. `invoke` sends one
+   * request, so a retry repeats that page only.
+   */
+  private async fetchReplies(
+    invoke: (request: Api.messages.GetReplies) => Promise<Api.messages.TypeMessages>,
+    names: SenderNames,
+    peer: Api.TypeInputPeer,
+    msgId: number,
+    limit: number,
+    offsetId = 0,
+  ): Promise<Api.Message[]> {
+    const wanted = limit > MESSAGES_PAGE_MAX ? Math.trunc(limit) : limit;
+    // Once a second page is needed, the reading goes on until it has enough or meets an empty page.
+    let paged = wanted > MESSAGES_PAGE_MAX;
+    const found: Api.Message[] = [];
+    let before = Math.trunc(offsetId);
+    for (;;) {
+      const result = await invoke(
+        new Api.messages.GetReplies({
+          peer,
+          msgId,
+          offsetId: before,
+          offsetDate: 0,
+          addOffset: 0,
+          limit: paged ? MESSAGES_PAGE_MAX : wanted,
+          maxId: 0,
+          minId: 0,
+          hash: bigInt(0),
+        }),
+      );
+      const page = "messages" in result ? result.messages : [];
+      const last = page.at(-1)?.id;
+      // A page can come short with older messages left, so only an empty one ends the thread.
+      if (last === undefined || last <= 0 || (before > 0 && last >= before)) return found;
+      names.learn(result);
+      // Service messages are not returned, so they do not count towards the limit either.
+      const messages = page.filter((m): m is Api.Message => m instanceof Api.Message);
+      found.push(...messages);
+      if (found.length >= wanted) return wanted > 0 ? found.slice(0, wanted) : found;
+      paged ||= lostToService(page, messages, wanted);
+      if (!paged) return found;
+      before = last;
+    }
+  }
+
+  /** One request bound to `client`: fails if another account took its place before or meanwhile. */
+  private async invokeAs<T>(client: TelegramClient, request: Api.Request<unknown, T>): Promise<T> {
+    this.assertSameClient(client);
+    try {
+      return (await client.invoke(request as never)) as T;
+    } finally {
+      // On failure too: an error of the replaced client says nothing about the chat.
+      this.assertSameClient(client);
+    }
+  }
+
+  /** Sender names of one listing: taken from the listing's own users and chats, else asked once each. */
+  private senderNames(client: TelegramClient): SenderNames {
+    const names = new Map<string, Promise<string>>();
+    const lanes: Promise<unknown>[] = Array(SENDER_LOOKUPS_MAX).fill(Promise.resolve());
+    let lookups = 0;
+    const ask = (senderId: bigInt.BigInteger | undefined) => {
+      const lane = lookups++ % SENDER_LOOKUPS_MAX;
+      const name = lanes[lane].then(() => {
+        // The queue outlives a failed listing: never ask another account for this one's senders.
+        this.assertSameClient(client);
+        return this.resolveSenderName(senderId);
+      });
+      lanes[lane] = name;
+      return name;
+    };
+    return {
+      learn: (result) => {
+        if (!("messages" in result)) return;
+        for (const entity of [...result.users, ...result.chats]) {
+          // A `min` entity may be cut down, so such a sender is asked for.
+          if ((entity as { min?: boolean }).min) continue;
+          const name = entityName(entity);
+          if (name !== undefined) names.set(markedPeerId(entity), Promise.resolve(name));
+        }
+      },
+      of: async (senderId) => {
+        const key = senderId?.toString() ?? "";
+        const name = names.get(key) ?? ask(senderId);
+        names.set(key, name);
+        const resolved = await name;
+        // Names come from the current client: after a relogin they would be another account's.
+        this.assertSameClient(client);
+        return resolved;
+      },
+    };
+  }
+
+  /**
+   * Replies to a message, older than `offsetId` when it is given; empty when the message has no
+   * reply thread (see isNoReplyThread).
+   */
   async getReplies(
     chatId: string,
     messageId: number,
     limit = 20,
+    offsetId?: number,
   ): Promise<
     Array<{
       id: number;
@@ -2626,36 +2756,39 @@ export class TelegramService {
       reactions?: { emoji: string; count: number; me: boolean }[];
     }>
   > {
-    if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    return this.rateLimiter.execute(async () => {
-      const resolved = await this.resolvePeer(chatId);
-      const peer = await this.client?.getInputEntity(resolved);
-      if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
-      let result: Api.messages.TypeMessages | undefined;
-      try {
-        result = await this.client?.invoke(
-          new Api.messages.GetReplies({ peer, msgId: messageId, limit, hash: bigInt(0) }),
-        );
-      } catch (e) {
-        if (isNoReplyThread(e, peer)) return [];
-        throw e;
-      }
-      if (!result || result instanceof Api.messages.MessagesNotModified) return [];
-      const messages = (result as Api.messages.Messages | Api.messages.MessagesSlice | Api.messages.ChannelMessages)
-        .messages;
-      return Promise.all(
-        messages
-          .filter((m): m is Api.Message => m instanceof Api.Message)
-          .map(async (m) => ({
-            id: m.id,
-            text: m.message ?? "",
-            sender: await this.resolveSenderName(m.senderId),
-            date: new Date((m.date ?? 0) * 1000).toISOString(),
-            media: this.extractMediaInfo(m.media),
-            reactions: this.extractReactions(m.reactions),
-          })),
-      );
-    }, `getReplies for ${messageId} in ${chatId}`);
+    const client = this.client;
+    if (!client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    const context = `getReplies for ${messageId} in ${chatId}`;
+    const peer = await this.rateLimiter.execute(
+      async () => client.getInputEntity(await this.resolvePeer(chatId)),
+      context,
+    );
+    if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
+    const names = this.senderNames(client);
+    let answered = false;
+    const invoke = async (request: Api.messages.GetReplies) => {
+      const result = await this.rateLimiter.execute(() => this.invokeAs(client, request), context);
+      answered = true;
+      return result;
+    };
+    let messages: Api.Message[];
+    try {
+      messages = await this.fetchReplies(invoke, names, peer, messageId, limit, offsetId);
+    } catch (e) {
+      // Only the first answer tells that there is no thread; later the thread was cut off midway.
+      if (!answered && isNoReplyThread(e, peer)) return [];
+      throw e;
+    }
+    return Promise.all(
+      messages.map(async (m) => ({
+        id: m.id,
+        text: m.message ?? "",
+        sender: await names.of(m.senderId),
+        date: new Date((m.date ?? 0) * 1000).toISOString(),
+        media: this.extractMediaInfo(m.media),
+        reactions: this.extractReactions(m.reactions),
+      })),
+    );
   }
 
   /** Link to a message, or why there is none (see MessageLinkResult). */
@@ -3340,15 +3473,7 @@ export class TelegramService {
       // teleproto may answer an unknown number by display name, or a user's number with a channel
       // that shares it: only the very sender (same marked ID) counts.
       if (!entity || markedPeerId(entity) !== senderId.toString()) return senderId.toString();
-      if (entity instanceof Api.User) {
-        const parts = [entity.firstName, entity.lastName].filter(Boolean);
-        const name = parts.join(" ") || "Unknown";
-        return entity.username ? `${name} (@${entity.username})` : name;
-      }
-      if (entity instanceof Api.Channel || entity instanceof Api.Chat) {
-        return entity.title ?? "Group";
-      }
-      return senderId.toString();
+      return entityName(entity) ?? senderId.toString();
     } catch {
       return senderId.toString();
     }
@@ -3693,6 +3818,11 @@ export class TelegramService {
       : undefined;
   }
 
+  /**
+   * Newest first. Older pages are asked for by date: `offsetPeer` would need an access hash that
+   * global results often lack. A page starts with the last second of the previous one, so repeats
+   * are dropped; of one second, only the first page of matches can be listed.
+   */
   async searchGlobal(
     query: string,
     limit = 20,
@@ -3709,55 +3839,92 @@ export class TelegramService {
       reactions?: { emoji: string; count: number; me: boolean }[];
     }>
   > {
-    if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const result = await this.client.invoke(
-      new Api.messages.SearchGlobal({
-        q: query,
-        filter: new Api.InputMessagesFilterEmpty(),
-        minDate: minDate || 0,
-        maxDate: maxDate || 0,
-        offsetRate: 0,
-        offsetPeer: new Api.InputPeerEmpty(),
-        offsetId: 0,
-        limit,
-      }),
-    );
-
+    const client = this.client;
+    if (!client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const chatsMap = new Map<string, { id: string; name: string; type: string; username?: string }>();
-    if ("chats" in result) {
-      for (const chat of result.chats) {
-        if (chat instanceof Api.Channel) {
-          chatsMap.set(markedPeerId(chat), {
-            id: markedPeerId(chat),
-            name: chat.title,
-            type: chat.megagroup ? "group" : "channel",
-            username: chat.username ?? undefined,
-          });
-        } else if (chat instanceof Api.Chat) {
-          chatsMap.set(markedPeerId(chat), {
-            id: markedPeerId(chat),
-            name: chat.title,
-            type: "group",
-          });
+    const found = new Map<string, Api.Message>();
+    const names = this.senderNames(client);
+    const wanted = limit > MESSAGES_PAGE_MAX ? Math.trunc(limit) : limit;
+    let size = Math.min(wanted, MESSAGES_PAGE_MAX);
+    // Once a second page is needed, the search goes on until it has enough or meets an empty page.
+    let paged = wanted > MESSAGES_PAGE_MAX;
+    // Telegram takes zero and below as "no bound".
+    let before = Math.max(0, Math.trunc(maxDate || 0));
+    for (;;) {
+      const result = await this.invokeAs(
+        client,
+        new Api.messages.SearchGlobal({
+          q: query,
+          filter: new Api.InputMessagesFilterEmpty(),
+          minDate: minDate || 0,
+          maxDate: before,
+          offsetRate: 0,
+          offsetPeer: new Api.InputPeerEmpty(),
+          offsetId: 0,
+          limit: size,
+        }),
+      );
+
+      if ("chats" in result) {
+        for (const chat of result.chats) {
+          if (chat instanceof Api.Channel) {
+            chatsMap.set(markedPeerId(chat), {
+              id: markedPeerId(chat),
+              name: chat.title,
+              type: chat.megagroup ? "group" : "channel",
+              username: chat.username ?? undefined,
+            });
+          } else if (chat instanceof Api.Chat) {
+            chatsMap.set(markedPeerId(chat), {
+              id: markedPeerId(chat),
+              name: chat.title,
+              type: "group",
+            });
+          }
         }
       }
-    }
-    if ("users" in result) {
-      for (const user of result.users) {
-        if (user instanceof Api.User) {
-          const parts = [user.firstName, user.lastName].filter(Boolean);
-          chatsMap.set(markedPeerId(user), {
-            id: markedPeerId(user),
-            name: parts.join(" ") || "Unknown",
-            type: "private",
-            username: user.username ?? undefined,
-          });
+      if ("users" in result) {
+        for (const user of result.users) {
+          if (user instanceof Api.User) {
+            const parts = [user.firstName, user.lastName].filter(Boolean);
+            chatsMap.set(markedPeerId(user), {
+              id: markedPeerId(user),
+              name: parts.join(" ") || "Unknown",
+              type: "private",
+              username: user.username ?? undefined,
+            });
+          }
         }
       }
+
+      names.learn(result);
+      const page = "messages" in result ? result.messages : [];
+      // The cursor follows every dated entry, service messages too.
+      let first = 0;
+      let last = 0;
+      const listed: Api.Message[] = [];
+      for (const m of page) {
+        if (m instanceof Api.Message) listed.push(m);
+        if ("date" in m && m.date) {
+          first ||= m.date;
+          last = m.date;
+        }
+      }
+      for (const m of listed) found.set(`${m.peerId ? markedPeerId(m.peerId) : ""}:${m.id}`, m);
+      // Only an empty page is the end: a short one may have older matches behind it.
+      const widest = size === MESSAGES_PAGE_MAX;
+      paged ||= lostToService(page, listed, wanted);
+      if (!paged || !last || found.size >= wanted) break;
+      // Go on with the rest of that last second. When a page of the widest size holds that second
+      // alone, asking again would return the same page: go past it.
+      const next = widest && first === last ? last : last + 1;
+      // The bound only goes down, so a server that ignores it cannot keep the loop alive.
+      if ((before && (widest ? next >= before : next > before)) || next <= (minDate || 0)) break;
+      before = next;
+      size = MESSAGES_PAGE_MAX;
     }
 
-    const rawMessages = "messages" in result ? result.messages : [];
-    const messages = rawMessages.filter((m): m is Api.Message => m instanceof Api.Message);
+    const messages = wanted > 0 ? [...found.values()].slice(0, wanted) : [...found.values()];
     const results = await Promise.all(
       messages.map(async (m) => {
         // Marked, like the chatsMap keys: a channel and a user can share the bare number
@@ -3766,7 +3933,7 @@ export class TelegramService {
         return {
           id: m.id,
           text: m.message ?? "",
-          sender: await this.resolveSenderName(m.senderId),
+          sender: await names.of(m.senderId),
           date: new Date((m.date ?? 0) * 1000).toISOString(),
           chat: chatsMap.get(chatId) || { id: chatId, name: "Unknown", type: "unknown" },
           media: this.extractMediaInfo(m.media),
@@ -4798,34 +4965,22 @@ export class TelegramService {
       reactions?: { emoji: string; count: number; me: boolean }[];
     }>
   > {
-    if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    const client = this.client;
+    if (!client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const resolved = await this.resolvePeer(chatId);
-    const peer = await this.client.getInputEntity(resolved);
-    const result = await this.client.invoke(
-      new Api.messages.GetReplies({
-        peer,
-        msgId: topicId,
-        limit,
-        ...(offsetId ? { offsetId } : {}),
-        offsetDate: 0,
-        addOffset: 0,
-        maxId: 0,
-        minId: 0,
-        hash: bigInt(0),
-      }),
-    );
-    const messages = "messages" in result ? result.messages : [];
+    const peer = await client.getInputEntity(resolved);
+    const names = this.senderNames(client);
+    const invoke = (request: Api.messages.GetReplies) => this.invokeAs(client, request);
+    const messages = await this.fetchReplies(invoke, names, peer, topicId, limit, offsetId);
     const results = await Promise.all(
-      messages
-        .filter((m): m is Api.Message => m instanceof Api.Message)
-        .map(async (m) => ({
-          id: m.id,
-          text: m.message ?? "",
-          sender: await this.resolveSenderName(m.senderId),
-          date: new Date((m.date ?? 0) * 1000).toISOString(),
-          media: this.extractMediaInfo(m.media),
-          reactions: this.extractReactions(m.reactions),
-        })),
+      messages.map(async (m) => ({
+        id: m.id,
+        text: m.message ?? "",
+        sender: await names.of(m.senderId),
+        date: new Date((m.date ?? 0) * 1000).toISOString(),
+        media: this.extractMediaInfo(m.media),
+        reactions: this.extractReactions(m.reactions),
+      })),
     );
     return results;
   }

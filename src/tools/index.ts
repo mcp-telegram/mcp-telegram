@@ -17,12 +17,14 @@ import { registerMusicTools } from "./music.js";
 import { registerQuickRepliesTools } from "./quick-replies.js";
 import { registerReactionTools } from "./reactions.js";
 import { registerSendMediaTools } from "./send-media.js";
+import { withCallSignal } from "./shared.js";
 import { registerStarsTools } from "./stars.js";
 import { registerStickerTools } from "./stickers.js";
 import { registerStoryTools } from "./stories.js";
 import { registerTranscribeTools } from "./transcribe.js";
 
-export function registerTools(server: McpServer, telegram: TelegramService) {
+export function registerTools(mcpServer: McpServer, telegram: TelegramService) {
+  const server = withCallSignal(mcpServer);
   registerAuthTools(server, telegram);
   registerMessageTools(server, telegram);
   registerExportTools(server, telegram);

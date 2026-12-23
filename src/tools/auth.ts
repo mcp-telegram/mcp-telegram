@@ -107,10 +107,15 @@ export function registerAuthTools(server: McpServer, telegram: TelegramService) 
     {
       description:
         "Log out from Telegram completely. Revokes the session on Telegram servers (removes it from Settings → Devices), deletes the local session file, and disconnects. After this you must run telegram-login to re-authenticate.",
+      inputSchema: {},
       annotations: DESTRUCTIVE,
     },
-    async () => {
-      const wasConnected = await telegram.ensureConnected();
+    async (_args, { signal }) => {
+      const wasConnected = await telegram.connectToLogOut();
+      // The user has been told that this call timed out: a late logout would come as a surprise.
+      if (signal.aborted) {
+        return fail(new Error("Logout did not start: the connection took too long. Nothing was done, try again."));
+      }
 
       if (!wasConnected && !telegram.hasLocalSession()) {
         return fail(new Error("Not logged in. Nothing to log out from."));

@@ -34,6 +34,7 @@ function textOf(res: { content: Array<{ type: string; text?: string }> }): strin
 describe("Stars tools — curated text output (Tier 1 token optimization)", () => {
   it("get-stars-status renders curated text, not raw JSON", async () => {
     const telegram = {
+      isConnected: () => true,
       ensureConnected: async () => true,
       getStarsStatus: async () => ({
         balance: { amount: "1500", nanos: 0 },
@@ -75,6 +76,7 @@ describe("Stars tools — curated text output (Tier 1 token optimization)", () =
 
   it("get-stars-status handles an empty wallet (no history)", async () => {
     const telegram = {
+      isConnected: () => true,
       ensureConnected: async () => true,
       getStarsStatus: async () => ({ balance: { amount: "0", nanos: 0 } }),
     } as unknown as TelegramService;

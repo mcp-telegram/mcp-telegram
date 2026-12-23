@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type MessageMediaInfo, SERVICE } from "../message-media.js";
 import type { TelegramService } from "../telegram-client.js";
 import { withRpcCode } from "../telegram-helpers.js";
@@ -171,9 +173,31 @@ export function checkMessageLength(text: string, parseMode?: string): string | n
   );
 }
 
+/** The abort signal of the tool call being served: it was cancelled, or its time has run out. */
+const callSignal = new AsyncLocalStorage<AbortSignal | undefined>();
+
+/** `server`, whose tools run with their call's signal visible to requireConnection(). */
+export function withCallSignal(server: McpServer): McpServer {
+  const registerTool = (name: string, config: object, handler: (...call: unknown[]) => unknown) =>
+    server.registerTool(name, config, ((...call: unknown[]) => {
+      // (args, extra) for a tool with an input schema, (extra) for one without.
+      const extra = call.at(-1) as { signal?: AbortSignal } | undefined;
+      return callSignal.run(extra?.signal, () => handler(...call));
+    }) as never);
+  return Object.create(server, { registerTool: { value: registerTool } }) as McpServer;
+}
+
 /** Try to connect, return error text if failed */
 export async function requireConnection(telegram: TelegramService): Promise<string | null> {
-  if (await telegram.ensureConnected()) return null;
+  const ready = telegram.isConnected();
+  if (await telegram.ensureConnected()) {
+    // The caller gave up while we were connecting and has probably asked again: going on would
+    // send the message twice.
+    if (!ready && callSignal.getStore()?.aborted) {
+      return "The call was cancelled or timed out while connecting to Telegram. Nothing was done, try again.";
+    }
+    return null;
+  }
   const reason = telegram.lastError ? ` ${telegram.lastError}` : "";
   return `Not connected to Telegram.${reason} Run telegram-login first.`;
 }

@@ -15,6 +15,7 @@ import {
   fail,
   formatMedia,
   formatReactions,
+  messageLine,
   messageText,
   ok,
   oneLine,
@@ -115,12 +116,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
 
       try {
         const messages = await telegram.getMessages(chatId, limit, offsetId, minDate, maxDate);
-        const text = messages
-          .map(
-            (m) =>
-              `[#${m.id}] [${m.date}] ${oneLine(m.sender)}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`,
-          )
-          .join("\n\n");
+        const text = messages.map(messageLine).join("\n\n");
         return ok(text || "No messages");
       } catch (e) {
         return fail(e);
@@ -147,12 +143,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
 
       try {
         const messages = await telegram.searchMessages(chatId, query, limit, minDate, maxDate);
-        const text = messages
-          .map(
-            (m) =>
-              `[#${m.id}] [${m.date}] ${oneLine(m.sender)}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`,
-          )
-          .join("\n\n");
+        const text = messages.map(messageLine).join("\n\n");
         return ok(text || "No messages found");
       } catch (e) {
         return fail(e);
@@ -373,12 +364,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
 
       try {
         const messages = await telegram.getReplies(chatId, messageId, limit, offsetId);
-        const text = messages
-          .map(
-            (m) =>
-              `[#${m.id}] [${m.date}] ${oneLine(m.sender)}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`,
-          )
-          .join("\n\n");
+        const text = messages.map(messageLine).join("\n\n");
         return ok(text || (offsetId ? NO_OLDER_REPLIES_TEXT : NO_REPLIES_TEXT));
       } catch (e) {
         return fail(e);
@@ -427,12 +413,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
 
       try {
         const messages = await telegram.getUnreadMentions(chatId, limit);
-        const text = messages
-          .map(
-            (m) =>
-              `[#${m.id}] [${m.date}] ${oneLine(m.sender)}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`,
-          )
-          .join("\n\n");
+        const text = messages.map(messageLine).join("\n\n");
         return ok(text || "No unread mentions");
       } catch (e) {
         return fail(e);
@@ -457,12 +438,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
 
       try {
         const messages = await telegram.getUnreadReactions(chatId, limit);
-        const text = messages
-          .map(
-            (m) =>
-              `[#${m.id}] [${m.date}] ${oneLine(m.sender)}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`,
-          )
-          .join("\n\n");
+        const text = messages.map(messageLine).join("\n\n");
         return ok(text || "No unread reactions");
       } catch (e) {
         return fail(e);

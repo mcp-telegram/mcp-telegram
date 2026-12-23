@@ -1,17 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { NO_TOPICS_TEXT, type TelegramService } from "../telegram-client.js";
-import {
-  fail,
-  formatMedia,
-  formatReactions,
-  messageText,
-  ok,
-  oneLine,
-  READ_ONLY,
-  requireConnection,
-  WRITE,
-} from "./shared.js";
+import { fail, messageLine, ok, READ_ONLY, requireConnection, WRITE } from "./shared.js";
 
 export function registerExtraTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
@@ -181,12 +171,7 @@ export function registerExtraTools(server: McpServer, telegram: TelegramService)
 
       try {
         const messages = await telegram.getTopicMessages(chatId, topicId, limit, offsetId);
-        const text = messages
-          .map(
-            (m) =>
-              `[#${m.id}] [${m.date}] ${oneLine(m.sender)}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`,
-          )
-          .join("\n\n");
+        const text = messages.map(messageLine).join("\n\n");
         return ok(text || "No messages in this topic");
       } catch (e) {
         return fail(e);

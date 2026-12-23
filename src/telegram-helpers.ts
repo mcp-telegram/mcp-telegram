@@ -3,6 +3,7 @@ import bigInt from "big-integer";
 import { HTMLParser } from "teleproto/extensions/html.js";
 import { Api } from "teleproto/tl/index.js";
 import { getPeerId } from "teleproto/Utils.js";
+import { describeContent, type MessageMediaInfo } from "./message-media.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
 /**
@@ -518,6 +519,8 @@ export type UpdatesMessageSummary = {
   isService: boolean;
   /** Instant View page behind a link preview: third-party content, not the author's text */
   webpage?: InstantViewSummary;
+  /** Other attachment, or what happened in a service message */
+  media?: MessageMediaInfo;
 };
 
 export type UpdatesDifferenceSummary = {
@@ -569,6 +572,7 @@ function summarizeMessageForUpdates(msg: Api.TypeMessage): UpdatesMessageSummary
   const date = (msg as Api.Message | Api.MessageService).date ?? 0;
   if (msg instanceof Api.Message) {
     const webpage = summarizeInstantView(msg.media);
+    const media = describeContent(msg);
     return {
       id: msg.id,
       peer,
@@ -577,6 +581,7 @@ function summarizeMessageForUpdates(msg: Api.TypeMessage): UpdatesMessageSummary
       text: msg.message ?? "",
       isService: false,
       ...(webpage ? { webpage } : {}),
+      ...(media && media.type !== "webpage" ? { media } : {}),
     };
   }
   if (msg instanceof Api.MessageService) {
@@ -587,6 +592,7 @@ function summarizeMessageForUpdates(msg: Api.TypeMessage): UpdatesMessageSummary
       date,
       text: `[${msg.action?.className ?? "service"}]`,
       isService: true,
+      media: describeContent(msg),
     };
   }
   return null;
@@ -1322,6 +1328,8 @@ export type QuickReplyMessageSummary = {
   replyToMsgId?: number;
   /** Instant View page behind a link preview: third-party content, not the author's text */
   webpage?: InstantViewSummary;
+  /** Other attachment, or what happened in a service message */
+  media?: MessageMediaInfo;
 };
 
 export type QuickReplyMessagesSummary = {
@@ -1338,6 +1346,7 @@ export function summarizeQuickReplyMessage(msg: Api.TypeMessage): QuickReplyMess
   const replyToMsgId = replyHeader instanceof Api.MessageReplyHeader ? replyHeader.replyToMsgId : undefined;
   if (msg instanceof Api.Message) {
     const webpage = summarizeInstantView(msg.media);
+    const media = describeContent(msg);
     return {
       id: msg.id,
       date: msg.date,
@@ -1346,6 +1355,7 @@ export function summarizeQuickReplyMessage(msg: Api.TypeMessage): QuickReplyMess
       fromId,
       replyToMsgId,
       ...(webpage ? { webpage } : {}),
+      ...(media && media.type !== "webpage" ? { media } : {}),
     };
   }
   if (msg instanceof Api.MessageService) {
@@ -1354,6 +1364,7 @@ export function summarizeQuickReplyMessage(msg: Api.TypeMessage): QuickReplyMess
       date: msg.date,
       text: `[${msg.action?.className ?? "service"}]`,
       isService: true,
+      media: describeContent(msg),
       fromId,
     };
   }

@@ -415,6 +415,27 @@ describe("searchGlobal goes on until an empty page", () => {
     assert.deepStrictEqual(ids(await telegram.searchGlobal("q", 50)), down(900, 50));
   });
 
+  it("within the second where a service message took a place", async () => {
+    // 49 matches, a service entry and one more match, all in one second.
+    const second = [...down(51, 49).map((id) => message(id, T0)), service(2), message(1, T0)];
+    const newer = down(200, 49).map((id, i) => message(id, T0 + 49 - i));
+    for (const [all, maxDate] of [
+      [second, undefined],
+      [[...newer, ...second], T0 + 1],
+      [[...second, message(500, T0 - 1)], undefined],
+    ] as const) {
+      const { telegram, requests } = serve((req) => {
+        assert.ok(req instanceof Api.messages.SearchGlobal);
+        assert.ok(requests.length <= 10, "endless reading");
+        return (all as unknown as Api.Message[])
+          .filter((m) => !req.maxDate || m.date < req.maxDate)
+          .slice(0, req.limit);
+      });
+      assert.deepStrictEqual(ids(await telegram.searchGlobal("q", 50, undefined, maxDate)), [...down(51, 49), 1]);
+      assert.strictEqual(requests.length, 2);
+    }
+  });
+
   it("but not below minDate", async () => {
     const { requests } = await find(inSecond(60), 60, T0);
     assert.ok(requests.every((r) => r instanceof Api.messages.SearchGlobal && (!r.maxDate || r.maxDate > T0)));

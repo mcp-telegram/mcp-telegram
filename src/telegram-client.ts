@@ -3843,7 +3843,7 @@ export class TelegramService {
     const found = new Map<string, Api.Message>();
     const names = this.senderNames(client);
     const wanted = limit > MESSAGES_PAGE_MAX ? Math.trunc(limit) : limit;
-    const paged = wanted > MESSAGES_PAGE_MAX;
+    let size = Math.min(wanted, MESSAGES_PAGE_MAX);
     // Telegram takes zero and below as "no bound".
     let before = Math.max(0, Math.trunc(maxDate || 0));
     for (;;) {
@@ -3857,7 +3857,7 @@ export class TelegramService {
           offsetRate: 0,
           offsetPeer: new Api.InputPeerEmpty(),
           offsetId: 0,
-          limit: paged ? MESSAGES_PAGE_MAX : wanted,
+          limit: size,
         }),
       );
 
@@ -3896,20 +3896,27 @@ export class TelegramService {
       names.learn(result);
       const page = "messages" in result ? result.messages : [];
       // The cursor follows every dated entry, service messages too.
+      let first = 0;
       let last = 0;
       const listed: Api.Message[] = [];
       for (const m of page) {
         if (m instanceof Api.Message) listed.push(m);
-        if ("date" in m && m.date) last = m.date;
+        if ("date" in m && m.date) {
+          first ||= m.date;
+          last = m.date;
+        }
       }
       for (const m of listed) found.set(`${m.peerId ? markedPeerId(m.peerId) : ""}:${m.id}`, m);
       // Only an empty page is the end: a short one may have older matches behind it.
-      if (!last || found.size >= wanted || (!paged && !lostToService(page, listed, wanted))) break;
-      // First the rest of that last second; if the page got no further than it, go past it.
-      const next = before && last + 1 >= before ? last : last + 1;
+      const widest = size === MESSAGES_PAGE_MAX;
+      if (!last || found.size >= wanted || (wanted <= MESSAGES_PAGE_MAX && !lostToService(page, listed, size))) break;
+      // Go on with the rest of that last second. When a page of the widest size holds that second
+      // alone, asking again would return the same page: go past it.
+      const next = widest && first === last ? last : last + 1;
       // The bound only goes down, so a server that ignores it cannot keep the loop alive.
-      if ((before && next >= before) || next <= (minDate || 0)) break;
+      if ((before && (widest ? next >= before : next > before)) || next <= (minDate || 0)) break;
       before = next;
+      size = MESSAGES_PAGE_MAX;
     }
 
     const messages = wanted > 0 ? [...found.values()].slice(0, wanted) : [...found.values()];

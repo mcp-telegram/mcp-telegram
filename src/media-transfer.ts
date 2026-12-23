@@ -12,6 +12,7 @@
 import bigInt from "big-integer";
 import type { TelegramClient } from "teleproto";
 import { Api } from "teleproto/tl/index.js";
+import { mediaTypeName } from "./message-media.js";
 import { generateRandomBigInt, withRpcCode } from "./telegram-helpers.js";
 
 /** Telegram's upload cap for regular accounts: 4000 parts of 512 KiB. */
@@ -97,34 +98,6 @@ export function isUploadedFile(value: unknown): value is UploadedFile {
 }
 
 // ─── Media classification ────────────────────────────────────────────────────
-
-const MEDIA_TYPE_NAMES: Record<string, string> = {
-  MessageMediaContact: "contact",
-  MessageMediaGeo: "location",
-  MessageMediaGeoLive: "live location",
-  MessageMediaVenue: "venue",
-  MessageMediaPoll: "poll",
-  MessageMediaDice: "dice",
-  MessageMediaGame: "game",
-  MessageMediaInvoice: "invoice",
-  MessageMediaStory: "story",
-  MessageMediaGiveaway: "giveaway",
-  MessageMediaGiveawayResults: "giveaway results",
-  MessageMediaPaidMedia: "paid media",
-  MessageMediaUnsupported: "unsupported media",
-  MessageMediaWebPage: "link preview without a file",
-  MessageMediaToDo: "checklist",
-  MessageMediaVideoStream: "live stream",
-  WebDocument: "web document",
-  WebDocumentNoProxy: "web document",
-};
-
-/** Human name of a media object without a descriptor of its own, e.g. "contact" or "poll". */
-export function mediaTypeName(media: unknown): string {
-  const className = (media as { className?: unknown } | null)?.className;
-  if (typeof className !== "string") return "media";
-  return MEDIA_TYPE_NAMES[className] ?? className.replace(/^MessageMedia/, "").toLowerCase();
-}
 
 export function notDownloadable(media: unknown): TelegramMediaError {
   return new TelegramMediaError(

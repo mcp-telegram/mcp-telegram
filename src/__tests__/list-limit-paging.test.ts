@@ -451,6 +451,21 @@ describe("searchGlobal goes on until an empty page", () => {
     assert.deepStrictEqual((await find(all, 60, undefined, 50)).found, down(900, 50));
   });
 
+  it("keeps a full second behind a deleted message", async () => {
+    // Telegram knows the date of a deleted message, but does not send it.
+    const all = [{ gone: true, id: 500, date: T0 + 1 }, ...down(400, 100).map((id) => ({ id, date: T0 }))];
+    const tail = [{ id: 2, date: T0 - 1 }];
+    const { telegram, requests } = serve((req) => {
+      assert.ok(req instanceof Api.messages.SearchGlobal);
+      assert.ok(requests.length <= 10, "endless reading");
+      return [...all, ...tail]
+        .filter((m) => !req.maxDate || m.date < req.maxDate)
+        .slice(0, req.limit)
+        .map((m) => ("gone" in m ? new Api.MessageEmpty({ id: m.id }) : message(m.id, m.date)));
+    });
+    assert.deepStrictEqual(ids(await telegram.searchGlobal("q", 150)), [...down(400, 100), 2]);
+  });
+
   it("but not below minDate", async () => {
     const { requests } = await find(inSecond(60), 60, T0);
     assert.ok(requests.every((r) => r instanceof Api.messages.SearchGlobal && (!r.maxDate || r.maxDate > T0)));

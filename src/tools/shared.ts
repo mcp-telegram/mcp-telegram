@@ -1,3 +1,4 @@
+import { type MessageMediaInfo, SERVICE } from "../message-media.js";
 import type { TelegramService } from "../telegram-client.js";
 import { withRpcCode } from "../telegram-helpers.js";
 
@@ -28,7 +29,7 @@ export function fail(e: unknown) {
  * so the page cannot close the media label and fake a message line of its own.
  */
 function oneLineThirdParty(text: string): string {
-  return text.replace(/\s+/g, " ").replace(/\[/g, "(").replace(/\]/g, ")").trim();
+  return oneLine(text).replace(/\[/g, "(").replace(/\]/g, ")");
 }
 
 /**
@@ -36,12 +37,12 @@ function oneLineThirdParty(text: string): string {
  * cannot start a line of its own that looks like the next `[#id] [date] sender:` entry.
  */
 export function messageText(text: string): string {
-  return text.replace(/\r\n?/g, "\n").replace(/\n/g, "\n  ");
+  return text.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n").replace(/\n/g, "\n  ");
 }
 
 /** A name chosen by another user (sender, chat title): kept on one line. */
 export function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+  return text.replace(/[\s\u0085]+/g, " ").trim();
 }
 
 /** Quoted, so an option that contains a separator cannot pass for two: votes go by position. */
@@ -65,7 +66,8 @@ export function formatMedia(media?: {
   const name = media.fileName ?? media.title ?? "";
   const parts = [media.options ? quoted(name) : oneLineThirdParty(name)];
   if (media.text) parts.push(`Instant View: ${oneLineThirdParty(media.text)}`);
-  if (media.options?.length) parts.push(`options: ${media.options.map(quoted).join(", ")}`);
+  if (media.options?.length)
+    parts.push(`${media.type === "checklist" ? "items" : "options"}: ${media.options.map(quoted).join(", ")}`);
   const details = parts.filter(Boolean).join(" | ");
   return ` [${media.type}${details ? `: ${details}` : ""}]`;
 }
@@ -174,4 +176,32 @@ export async function requireConnection(telegram: TelegramService): Promise<stri
   if (await telegram.ensureConnected()) return null;
   const reason = telegram.lastError ? ` ${telegram.lastError}` : "";
   return `Not connected to Telegram.${reason} Run telegram-login first.`;
+}
+
+/** A name that reads as the mark of an event loses its brackets, invisible characters or not. */
+function nameBesideMark(name: string): string {
+  const line = oneLine(name);
+  return /^\[\s*service\s*\]/i.test(line.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim())
+    ? line.replace("[", "(").replace("]", ")")
+    : line;
+}
+
+/**
+ * One line of a message list. A service message is marked before the sender, where message text cannot
+ * reach: `[#7] [date] [service] Ann: joined the chat`. A name that starts with the mark loses its brackets.
+ */
+export function messageLine(m: {
+  id: number;
+  date: string;
+  sender: string;
+  text: string;
+  media?: MessageMediaInfo;
+  reactions?: { emoji: string; count: number; me: boolean }[];
+}): string {
+  const sender = nameBesideMark(m.sender);
+  const head = `[#${m.id}] [${m.date}]`;
+  if (m.media?.type === SERVICE) {
+    return `${head} [service] ${sender}: ${oneLineThirdParty(m.media.title ?? "")}${formatReactions(m.reactions)}`;
+  }
+  return `${head} ${sender}: ${messageText(m.text)}${formatMedia(m.media)}${formatReactions(m.reactions)}`;
 }

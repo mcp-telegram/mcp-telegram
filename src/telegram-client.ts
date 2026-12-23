@@ -29,7 +29,6 @@ import {
   MediaReader,
   type MediaSource,
   mapMediaError,
-  mediaTypeName,
   nameWithSniffedExtension,
   notDownloadable,
   photoFileName,
@@ -40,6 +39,7 @@ import {
   uploadStream as uploadStreamToTelegram,
   writeAll,
 } from "./media-transfer.js";
+import { describeContent, type MessageMediaInfo, pollAnswerLabel } from "./message-media.js";
 import { FLOOD_WAIT_ERROR_PREFIX, RateLimiter } from "./rate-limiter.js";
 import type {
   AllStoriesSummary,
@@ -118,7 +118,6 @@ import {
   withRpcCode,
 } from "./telegram-helpers.js";
 import { VERSION } from "./version.js";
-import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
 export type { FileInput, MediaErrorCode, MediaInfo, UploadedFile, UploadStreamOptions } from "./media-transfer.js";
 export {
@@ -450,16 +449,7 @@ function ensureSessionDir(filePath: string): void {
   secureSessionDir(dirname(filePath));
 }
 
-/**
- * Media descriptor in message lists. For a web page `title`/`text` are Instant View content, not the
- * author's text; for a poll `title` is the question and `options` its answers.
- */
-export type MessageMediaInfo = {
-  type: string;
-  fileName?: string;
-  size?: number;
-  options?: string[];
-} & InstantViewSummary;
+export type { MessageMediaInfo };
 
 /** Position in a forum topic list for channels.GetForumTopics */
 type ForumTopicsCursor = { offsetDate: number; offsetId: number; offsetTopic: number };
@@ -700,6 +690,11 @@ function entityName(entity: unknown): string | undefined {
  */
 function lostToService(page: unknown[], messages: unknown[], wanted: number): boolean {
   return messages.length < page.length && page.length >= Math.trunc(wanted);
+}
+
+/** What Telegram leaves in place of a message that is gone. */
+function isPlaceholder(message: { className: string }): boolean {
+  return message.className === "MessageEmpty";
 }
 
 type SenderNames = {
@@ -1003,10 +998,6 @@ function mergePollResults(
     solutionEntities: keep(snapshot.solutionEntities),
     solutionMedia: keep(snapshot.solutionMedia),
   });
-}
-
-function pollAnswerLabel(answer: Api.TypePollAnswer | undefined): string {
-  return ((answer as Api.PollAnswer | undefined)?.text as Api.TextWithEntities | undefined)?.text ?? "";
 }
 
 export class TelegramService {
@@ -2299,7 +2290,8 @@ export class TelegramService {
     return dialogs
       .filter((d) => {
         if (d.isGroup || d.isChannel) return false;
-        return d.entity instanceof Api.User && !d.entity.contact;
+        // Saved Messages is a dialog with oneself, not a request
+        return d.entity instanceof Api.User && !d.entity.contact && !d.entity.self;
       })
       .slice(0, limit)
       .map((d) => {
@@ -2550,7 +2542,7 @@ export class TelegramService {
       text: m.message ?? "",
       sender: await this.resolveSenderName(m.senderId),
       date: new Date((m.date ?? 0) * 1000).toISOString(),
-      media: this.extractMediaInfo(m.media),
+      media: describeContent(m),
       reactions: this.extractReactions(m.reactions),
     };
   }
@@ -2628,7 +2620,7 @@ export class TelegramService {
           id: m.id,
           date: new Date((m.date ?? 0) * 1000).toISOString(),
           text: m.message ?? "",
-          media: this.extractMediaInfo(m.media),
+          media: describeContent(m),
         }));
     }, `getScheduledMessages in ${chatId}`);
   }
@@ -2785,7 +2777,7 @@ export class TelegramService {
         text: m.message ?? "",
         sender: await names.of(m.senderId),
         date: new Date((m.date ?? 0) * 1000).toISOString(),
-        media: this.extractMediaInfo(m.media),
+        media: describeContent(m),
         reactions: this.extractReactions(m.reactions),
       })),
     );
@@ -2853,7 +2845,7 @@ export class TelegramService {
             text: m.message ?? "",
             sender: await this.resolveSenderName(m.senderId),
             date: new Date((m.date ?? 0) * 1000).toISOString(),
-            media: this.extractMediaInfo(m.media),
+            media: describeContent(m),
             reactions: this.extractReactions(m.reactions),
           })),
       );
@@ -2910,7 +2902,7 @@ export class TelegramService {
             text: m.message ?? "",
             sender: await this.resolveSenderName(m.senderId),
             date: new Date((m.date ?? 0) * 1000).toISOString(),
-            media: this.extractMediaInfo(m.media),
+            media: describeContent(m),
             reactions: this.extractReactions(m.reactions),
           })),
       );
@@ -3434,37 +3426,6 @@ export class TelegramService {
     return { id: entity?.id ? markedPeerId(entity) : chatId, name: "Unknown", type: "unknown" };
   }
 
-  /** Extract media info from a message */
-  private extractMediaInfo(media: Api.TypeMessageMedia | undefined): MessageMediaInfo | undefined {
-    if (!media || media instanceof Api.MessageMediaEmpty) return undefined;
-    if (media instanceof Api.MessageMediaPhoto) {
-      return { type: "photo" };
-    }
-    if (media instanceof Api.MessageMediaDocument && media.document instanceof Api.Document) {
-      const doc = media.document;
-      let type = "document";
-      let fileName: string | undefined;
-      for (const attr of doc.attributes) {
-        if (attr instanceof Api.DocumentAttributeVideo) type = "video";
-        else if (attr instanceof Api.DocumentAttributeAudio) type = "audio";
-        else if (attr instanceof Api.DocumentAttributeSticker) type = "sticker";
-        else if (attr instanceof Api.DocumentAttributeFilename) fileName = attr.fileName;
-      }
-      return { type, fileName, size: doc.size?.toJSNumber?.() ?? Number(doc.size) };
-    }
-    if (media instanceof Api.MessageMediaWebPage) {
-      // Instant View text is third-party page content: it goes here, never into the message text
-      return { type: "webpage", ...summarizeInstantView(media) };
-    }
-    if (media instanceof Api.MessageMediaPoll) {
-      // One incomplete poll must not fail the whole page.
-      const { question, answers } = media.poll ?? {};
-      return { type: "poll", title: question?.text ?? "", options: (answers ?? []).map(pollAnswerLabel) };
-    }
-    // Such a message usually has no text either, so without a type it would look empty.
-    return { type: mediaTypeName(media) };
-  }
-
   /** Resolve sender ID to a display name */
   private async resolveSenderName(senderId: bigInt.BigInteger | undefined): Promise<string> {
     if (!senderId || !this.client) return "unknown";
@@ -3610,7 +3571,7 @@ export class TelegramService {
           sender,
           text: message.message ?? "",
           replyTo: message.replyTo instanceof Api.MessageReplyHeader ? message.replyTo.replyToMsgId : undefined,
-          media: this.extractMediaInfo(message.media),
+          media: describeContent(message),
           reactions: this.extractReactions(message.reactions),
         });
         if (++emitted >= options.limit) break;
@@ -3648,7 +3609,8 @@ export class TelegramService {
     const messages = await this.client.getMessages(resolved, opts);
     let filtered = messages;
     if (minDate) {
-      filtered = filtered.filter((m) => (m.date ?? 0) >= minDate);
+      // A deleted message has no date; its number may be the only one to continue from.
+      filtered = filtered.filter((m) => isPlaceholder(m) || (m.date ?? 0) >= minDate);
     }
     const results = await Promise.all(
       filtered.map(async (m) => ({
@@ -3656,7 +3618,7 @@ export class TelegramService {
         text: m.message ?? "",
         sender: await this.resolveSenderName(m.senderId),
         date: new Date((m.date ?? 0) * 1000).toISOString(),
-        media: this.extractMediaInfo(m.media),
+        media: describeContent(m),
         reactions: this.extractReactions(m.reactions),
       })),
     );
@@ -3916,8 +3878,10 @@ export class TelegramService {
       paged ||= lostToService(page, listed, wanted);
       if (!paged || !last || found.size >= wanted) break;
       // Go on with the rest of that last second. When a page of the widest size holds that second
-      // alone, asking again would return the same page: go past it.
-      const next = widest && first === last ? last : last + 1;
+      // alone, asking again would return the same page: go past it. A page that opens with a deleted
+      // message, which has no date, is asked for again once: that message may be newer.
+      const alone = first === last && (page[0] instanceof Api.MessageEmpty ? before === last + 1 : true);
+      const next = widest && alone ? last : last + 1;
       // The bound only goes down, so a server that ignores it cannot keep the loop alive.
       if ((before && (widest ? next >= before : next > before)) || next <= (minDate || 0)) break;
       before = next;
@@ -3936,7 +3900,7 @@ export class TelegramService {
           sender: await names.of(m.senderId),
           date: new Date((m.date ?? 0) * 1000).toISOString(),
           chat: chatsMap.get(chatId) || { id: chatId, name: "Unknown", type: "unknown" },
-          media: this.extractMediaInfo(m.media),
+          media: describeContent(m),
           reactions: this.extractReactions(m.reactions),
         };
       }),
@@ -3969,7 +3933,8 @@ export class TelegramService {
     });
     let filtered = messages;
     if (minDate) {
-      filtered = filtered.filter((m) => (m.date ?? 0) >= minDate);
+      // A deleted message has no date; its number may be the only one to continue from.
+      filtered = filtered.filter((m) => isPlaceholder(m) || (m.date ?? 0) >= minDate);
     }
     const results = await Promise.all(
       filtered.map(async (m) => ({
@@ -3977,7 +3942,7 @@ export class TelegramService {
         text: m.message ?? "",
         sender: await this.resolveSenderName(m.senderId),
         date: new Date((m.date ?? 0) * 1000).toISOString(),
-        media: this.extractMediaInfo(m.media),
+        media: describeContent(m),
         reactions: this.extractReactions(m.reactions),
       })),
     );
@@ -4978,7 +4943,7 @@ export class TelegramService {
         text: m.message ?? "",
         sender: await names.of(m.senderId),
         date: new Date((m.date ?? 0) * 1000).toISOString(),
-        media: this.extractMediaInfo(m.media),
+        media: describeContent(m),
         reactions: this.extractReactions(m.reactions),
       })),
     );
@@ -5989,7 +5954,9 @@ export class TelegramService {
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           if (/CHAT_ADMIN_REQUIRED|ADMIN_RANK_INVALID/i.test(msg)) {
-            throw new Error("Access denied: supergroup stats require admin rights");
+            throw new Error(
+              "Telegram refused the supergroup statistics: they need admin rights and a large enough group (the creator of a small one gets this answer too).",
+            );
           }
           if (/STATS_UNAVAILABLE|PARTICIPANTS_TOO_FEW|MEGAGROUP_REQUIRED/i.test(msg)) {
             throw new Error("supergroup has no stats yet (needs more activity/members)");

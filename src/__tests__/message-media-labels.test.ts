@@ -3,7 +3,7 @@ import { it } from "node:test";
 import bigInt from "big-integer";
 import { Api } from "teleproto/tl/index.js";
 import { formatJsonlRecord, formatMarkdownMessage } from "../export-format.js";
-import { mediaTypeName } from "../media-transfer.js";
+import { mediaTypeName } from "../message-media.js";
 import { TelegramService } from "../telegram-client.js";
 import { formatMedia } from "../tools/shared.js";
 
@@ -101,12 +101,15 @@ it("uses readable names for types whose class name is not one", () => {
 
 it("names a location and a contact, and leaves messages without media alone", async () => {
   const at = new Api.GeoPoint({ long: 1, lat: 2, accessHash: bigInt(0) });
-  assert.deepEqual(await describe(new Api.MessageMediaGeo({ geo: at })), { type: "location" });
+  assert.deepEqual(await describe(new Api.MessageMediaGeo({ geo: at })), {
+    type: "location",
+    title: "2.00000, 1.00000",
+  });
   assert.deepEqual(
     await describe(
       new Api.MessageMediaContact({ phoneNumber: "1", firstName: "A", lastName: "", vcard: "", userId: bigInt(0) }),
     ),
-    { type: "contact" },
+    { type: "contact", title: "A" },
   );
   assert.equal(await describe(new Api.MessageMediaEmpty()), undefined);
   assert.equal(await describe(undefined), undefined);

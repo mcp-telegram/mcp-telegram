@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.54.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.54.0...v1.54.1) (2026-12-23)
+
+
+### Fixed
+
+* share one connection attempt between parallel calls ([#185](https://github.com/mcp-telegram/mcp-telegram/issues/185)) ([4c04db6](https://github.com/mcp-telegram/mcp-telegram/commit/4c04db66d9ad8d1e9f5354dbeb5d2069d75f1858))
+
 ## [1.54.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.53.0...v1.54.0) (2026-12-23)
 
 

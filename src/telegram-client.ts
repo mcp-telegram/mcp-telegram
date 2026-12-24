@@ -117,6 +117,7 @@ import {
   topicReplyOptions,
   withRpcCode,
 } from "./telegram-helpers.js";
+import { type UsernameLookupOutcome, UsernameLookups, usernameIn } from "./username-lookups.js";
 import { VERSION } from "./version.js";
 
 export type { FileInput, MediaErrorCode, MediaInfo, UploadedFile, UploadStreamOptions } from "./media-transfer.js";
@@ -1042,6 +1043,10 @@ export class TelegramService {
   private dialogRead: DialogRead | null = null;
   /** Test seam for DIALOG_SCAN_BUDGET_MS. */
   private dialogScanBudgetMs = DIALOG_SCAN_BUDGET_MS;
+  /** Outlives reconnects of the same account, unlike entityCache. */
+  private readonly usernames = new UsernameLookups();
+  /** The session string `usernames` belongs to. */
+  private usernamesSession = "";
   /** Where an unfinished forum mark-as-read scan stopped, by channel id */
   private forumReadCursors = new Map<string, ForumTopicsCursor>();
   lastError = "";
@@ -1068,6 +1073,11 @@ export class TelegramService {
 
   getClient(): TelegramClient | null {
     return this.client;
+  }
+
+  /** Called for every @username lookup with how it ended; the name itself is not passed. */
+  set onUsernameLookup(listener: ((outcome: UsernameLookupOutcome) => void) | undefined) {
+    this.usernames.onLookup = listener;
   }
 
   constructor(apiId: number, apiHash: string, options?: { sessionPath?: string; clientInfo?: TelegramClientInfo }) {
@@ -1211,7 +1221,7 @@ export class TelegramService {
     // before asking Telegram. Anyone can call themselves "@someone", so a message to that username
     // could go to them. Display names are matched only by resolveChat, among the dialogs.
     session.getEntityRowsByName = () => undefined;
-    return withRpcCodes(
+    const client = withRpcCodes(
       new TelegramClient(session, this.apiId, this.apiHash, {
         connectionRetries: 5,
         // GramJS applied connectionRetries to reconnects as well; teleproto splits them and
@@ -1222,6 +1232,15 @@ export class TelegramService {
         transport: resolveUseWSS(proxy) ? new WebSocketTransport() : proxy,
       }),
     );
+    const invoke = client.invoke.bind(client) as Parameters<UsernameLookups["wrap"]>[0];
+    (client as { invoke: unknown }).invoke = this.usernames.wrap(invoke, () => this.client === client);
+    return client;
+  }
+
+  /** A client of `sessionString` comes into use: names found for another account are not for it. */
+  private adoptUsernames(): void {
+    if (this.usernamesSession !== this.sessionString) this.usernames.reset();
+    this.usernamesSession = this.sessionString;
   }
 
   /**
@@ -1294,6 +1313,7 @@ export class TelegramService {
       this.lastError = `Connection error: ${(err as Error)?.message ?? String(err)}`;
       return false;
     }
+    this.adoptUsernames();
     this.client = client;
 
     let verified = false;
@@ -1353,6 +1373,8 @@ export class TelegramService {
     // The string and the file go first and together, so nothing can load the old session
     // while the client is closing, and a login finishing meanwhile keeps its own.
     this.sessionString = "";
+    this.usernamesSession = "";
+    this.usernames.reset();
     try {
       if (existsSync(this.sessionPath)) unlinkSync(this.sessionPath);
     } finally {
@@ -1571,6 +1593,7 @@ export class TelegramService {
         this.lastError = "";
         this.client = client;
         this.connected = true;
+        this.adoptUsernames();
         this.entityCache.clear();
         this.dialogIndex = null;
         this.dialogRead = null;
@@ -2024,7 +2047,7 @@ export class TelegramService {
   /** Load a message for media access, with coded errors for a missing message or media. */
   private async loadMediaMessage(chatId: string, messageId: number): Promise<Api.Message> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const resolved = await this.resolvePeer(chatId);
+    const resolved = await this.resolvePeerToRead(chatId);
     const messages = await this.client.getMessages(resolved, { ids: [messageId] });
     const message = messages[0];
     if (!message) {
@@ -2862,7 +2885,7 @@ export class TelegramService {
     if (!client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const context = `getReplies for ${messageId} in ${chatId}`;
     const peer = await this.rateLimiter.execute(
-      async () => client.getInputEntity(await this.resolvePeer(chatId)),
+      async () => client.getInputEntity(await this.resolvePeerToRead(chatId)),
       context,
     );
     if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
@@ -3183,6 +3206,29 @@ export class TelegramService {
     if (NUMERIC_ID_RE.test(chatId)) return this.resolveNumericPeer(chatId);
     // Everything else — resolve display name via dialogs
     return this.resolveChat(chatId);
+  }
+
+  /**
+   * resolvePeer for reading messages: an @username found within the last day is not looked up
+   * again, and while Telegram refuses lookups it is searched for among the account's chats. Never
+   * for sending or changing, nor where the answer names the chat's ID: both sources may be behind
+   * a username that has moved to somebody else. (Within one connection teleproto also keeps the
+   * usernames it has seen, for every call; this does not change that.)
+   */
+  private async resolvePeerToRead(ref: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
+    const client = this.client;
+    const chatId = normalizeChatRef(ref);
+    const name = chatId === "me" || NUMERIC_ID_RE.test(chatId) ? undefined : usernameIn(chatId);
+    if (!client || !name) return this.resolvePeer(ref);
+    const known = this.usernames.recall(name);
+    if (known) return known;
+    if (this.usernames.paused) {
+      const { entities } = await this.deeperDialogEntities(client);
+      this.assertSameClient(client);
+      const own = this.usernames.findOwn(name, entities);
+      if (own) return own;
+    }
+    return this.resolvePeer(ref);
   }
 
   /**
@@ -3571,7 +3617,7 @@ export class TelegramService {
     throwIfExportCancelled(signal);
     this.assertSameClient(client);
     const peer = await untilExportCancelled(
-      this.resolvePeer(chatId).then((resolved) => {
+      this.resolvePeerToRead(chatId).then((resolved) => {
         throwIfExportCancelled(signal);
         this.assertSameClient(client);
         return client.getInputEntity(resolved);
@@ -3710,7 +3756,7 @@ export class TelegramService {
     }>
   > {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const resolved = await this.resolvePeer(chatId);
+    const resolved = await this.resolvePeerToRead(chatId);
     const opts: Record<string, unknown> = {
       limit,
       ...(offsetId ? { offsetId } : {}),
@@ -4035,7 +4081,7 @@ export class TelegramService {
     }>
   > {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const resolved = await this.resolvePeer(chatId);
+    const resolved = await this.resolvePeerToRead(chatId);
     const messages = await this.client.getMessages(resolved, {
       search: query,
       limit,
@@ -5046,7 +5092,7 @@ export class TelegramService {
   > {
     const client = this.client;
     if (!client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const resolved = await this.resolvePeer(chatId);
+    const resolved = await this.resolvePeerToRead(chatId);
     const peer = await client.getInputEntity(resolved);
     const names = this.senderNames(client);
     const invoke = (request: Api.messages.GetReplies) => this.invokeAs(client, request);

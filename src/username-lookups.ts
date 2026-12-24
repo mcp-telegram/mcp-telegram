@@ -1,6 +1,7 @@
 import { Api } from "teleproto/tl/index.js";
-import { getInputPeer, getPeerId, parseUsername } from "teleproto/Utils.js";
+import { getInputPeer, getPeerId } from "teleproto/Utils.js";
 import { extractFloodWaitSeconds } from "./rate-limiter.js";
+import { isNamed, type Named, type SeenUsernames, usernamesIn, usernamesOf } from "./seen-usernames.js";
 
 /**
  * How an @username was found:
@@ -16,18 +17,9 @@ const REMEMBER_MS = 24 * 60 * 60_000;
 const REMEMBER_MAX = 2000;
 
 /** The remembered access is no longer valid, or the chat is closed: look the name up again. */
-const STALE_PEER_RE = /CHANNEL_(?:INVALID|PRIVATE)|PEER_ID_INVALID|USER_ID_INVALID/;
+export const STALE_PEER_RE = /CHANNEL_(?:INVALID|PRIVATE)|PEER_ID_INVALID|USER_ID_INVALID/;
 
 type Invoke = (request: unknown, dc?: unknown, options?: object) => Promise<unknown>;
-type Named = Api.User | Api.Channel;
-
-const isNamed = (x: unknown): x is Named => x instanceof Api.User || x instanceof Api.Channel;
-
-/** The usernames an entity can be found by now. */
-function usernamesOf(entity: Named): string[] {
-  const extra = (entity.usernames ?? []).filter((u) => u.active).map((u) => u.username);
-  return [entity.username, ...extra].flatMap((name) => (name ? [name.toLowerCase()] : []));
-}
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -37,10 +29,25 @@ const NO_SUCH_USERNAME_RE = /USERNAME_(?:NOT_OCCUPIED|INVALID)/;
 /** Shorter waits are slept through by teleproto; a longer one would outlast the callers' timeouts. */
 const FLOOD_SLEEP_SECONDS = 10;
 
-/** The username in "@name", "name" or a t.me link, as Telegram is asked for it. */
-export function usernameIn(ref: string): string | undefined {
-  const { username, isInvite } = parseUsername(ref);
-  return isInvite ? undefined : username?.toLowerCase();
+/** The chat that a failed request shows to be gone or closed. */
+function stalePeer(request: unknown, e: unknown): string | undefined {
+  const error = STALE_PEER_RE.exec(errorText(e))?.[0];
+  const { peer, channel, id } = (request ?? {}) as { peer?: unknown; channel?: unknown; id?: unknown };
+  // GetUsers and GetChannels take a list; with several chats in it the error does not say which.
+  const target = peer ?? channel ?? (Array.isArray(id) && id.length === 1 ? id[0] : undefined);
+  if (!error || !target) return undefined;
+  let marked: string;
+  try {
+    marked = getPeerId(target as Parameters<typeof getPeerId>[0]);
+  } catch {
+    return undefined; // Not a chat (e.g. the account itself).
+  }
+  const isUser = !marked.startsWith("-");
+  // The error may be about another argument: a user to be made an admin of this channel.
+  if (error === "USER_ID_INVALID" ? !isUser : error.startsWith("CHANNEL_") && isUser) return undefined;
+  // Also Telegram's answer to a private chat that simply has no reply threads.
+  if (error === "PEER_ID_INVALID" && isUser && request instanceof Api.messages.GetReplies) return undefined;
+  return marked;
 }
 
 function pausedText(seconds: number): string {
@@ -95,20 +102,30 @@ export class UsernameLookups {
 
   /**
    * Goes in front of every request of a client. `isCurrent`: whether the client is still the one in
-   * use, so that a late answer to a replaced one is not kept for another account.
+   * use, so that a late answer to a replaced one is not kept for another account. `seen`: what the
+   * client itself knows, corrected when a username or a chat turns out to be gone.
    */
-  wrap(invoke: Invoke, isCurrent: () => boolean): Invoke {
+  wrap(invoke: Invoke, isCurrent: () => boolean, seen: SeenUsernames): Invoke {
     return async (request, dc, options) => {
       if (request instanceof Api.contacts.ResolveUsername) {
         const ask = () => invoke(request, dc, { floodSleepThreshold: FLOOD_SLEEP_SECONDS, ...options });
-        return this.lookUp(request.username.toLowerCase(), ask, isCurrent);
+        try {
+          const answer = await this.lookUp(request.username.toLowerCase(), ask, isCurrent);
+          seen.resolved(request.username, answer);
+          return answer;
+        } catch (e) {
+          if (NO_SUCH_USERNAME_RE.test(errorText(e))) seen.forget(request.username);
+          throw e;
+        }
       }
       try {
-        const result = await invoke(request, dc, options);
-        if (isCurrent()) this.forgetMoved(result);
-        return result;
+        return await invoke(request, dc, options);
       } catch (e) {
-        if (isCurrent() && STALE_PEER_RE.test(errorText(e))) this.forgetTarget(request);
+        const target = stalePeer(request, e);
+        if (target) {
+          seen.forgetChat(target);
+          if (isCurrent()) this.forgetChat(target);
+        }
         throw e;
       }
     };
@@ -118,10 +135,7 @@ export class UsernameLookups {
     if (!isCurrent() || !this.paused) {
       try {
         const answer = await ask();
-        if (isCurrent()) {
-          this.forgetMoved(answer);
-          this.remember(name, answer);
-        }
+        if (isCurrent()) this.remember(name, answer);
         this.report("telegram");
         return answer;
       } catch (e) {
@@ -169,21 +183,12 @@ export class UsernameLookups {
     this.cleanup.unref();
   }
 
-  /** Telegram sends the chats of an answer with their current usernames: drop the names that moved. */
-  private forgetMoved(result: unknown): void {
+  /** Telegram sends chats with their current usernames: drop the names that moved. */
+  forgetMoved(answer: unknown): void {
     if (this.known.size === 0) return;
-    // users.GetUsers answers with a bare list.
-    const { users, chats } = (Array.isArray(result) ? { users: result } : (result ?? {})) as {
-      users?: unknown;
-      chats?: unknown;
-    };
     const namesById = new Map<string, string[]>();
-    for (const x of [...(Array.isArray(users) ? users : []), ...(Array.isArray(chats) ? chats : [])]) {
-      // A partial entity may lack its username.
-      if (!isNamed(x) || x.min) continue;
-      const id = getPeerId(x);
-      const names = usernamesOf(x);
-      namesById.set(id, names);
+    for (const { id, names, partial } of usernamesIn(answer)) {
+      if (!partial) namesById.set(id, names);
       for (const name of names) if ((this.known.get(name)?.id ?? id) !== id) this.known.delete(name);
     }
     if (namesById.size === 0) return;
@@ -192,16 +197,7 @@ export class UsernameLookups {
     }
   }
 
-  private forgetTarget(request: unknown): void {
-    const { peer, channel } = (request ?? {}) as { peer?: unknown; channel?: unknown };
-    const target = peer ?? channel;
-    if (!target) return;
-    let id: string;
-    try {
-      id = getPeerId(target as Parameters<typeof getPeerId>[0]);
-    } catch {
-      return; // Not a chat (e.g. the account itself).
-    }
+  private forgetChat(id: string): void {
     for (const [name, found] of this.known) if (found.id === id) this.known.delete(name);
   }
 

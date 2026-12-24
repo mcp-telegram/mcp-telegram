@@ -41,6 +41,7 @@ import {
 } from "./media-transfer.js";
 import { describeContent, type MessageMediaInfo, pollAnswerLabel } from "./message-media.js";
 import { FLOOD_WAIT_ERROR_PREFIX, RateLimiter } from "./rate-limiter.js";
+import { SeenUsernames, usernameIn } from "./seen-usernames.js";
 import type {
   AllStoriesSummary,
   BoostsListSummary,
@@ -117,7 +118,7 @@ import {
   topicReplyOptions,
   withRpcCode,
 } from "./telegram-helpers.js";
-import { type UsernameLookupOutcome, UsernameLookups, usernameIn } from "./username-lookups.js";
+import { STALE_PEER_RE, type UsernameLookupOutcome, UsernameLookups } from "./username-lookups.js";
 import { VERSION } from "./version.js";
 
 export type { FileInput, MediaErrorCode, MediaInfo, UploadedFile, UploadStreamOptions } from "./media-transfer.js";
@@ -745,6 +746,9 @@ function asOperational(e: unknown): unknown {
   return new Error(DIALOG_LIST_UNFINISHED);
 }
 
+/** The chat itself is gone or closed; teleproto fails with a type error on a deleted one (UserEmpty). */
+const GONE_PEER_RE = new RegExp(`${STALE_PEER_RE.source}|Cannot cast \\w+ to any kind of`);
+
 /** An error that means "no such chat for this account", as opposed to a flood wait or network failure. */
 function isUnknownPeerError(e: unknown): boolean {
   return UNKNOWN_PEER_RE.test(e instanceof Error ? e.message : String(e));
@@ -1058,6 +1062,8 @@ export class TelegramService {
   private rateLimiter = new RateLimiter();
   private lastTypingAt = new Map<string, number>();
   private entityCache = new Map<string, ChatEntity>();
+  /** What a chat name without "@" turned out to be on this connection. It stays that. */
+  private foundBy = new Map<string, "username" | "title">();
   /**
    * Until when searchChats answers without descriptions (see addChatDescriptions). Kept per client,
    * so it never reaches another account; a reconnect forgets it at the cost of a refused request
@@ -1072,6 +1078,8 @@ export class TelegramService {
   private dialogScanBudgetMs = DIALOG_SCAN_BUDGET_MS;
   /** Outlives reconnects of the same account, unlike entityCache. */
   private readonly usernames = new UsernameLookups();
+  /** Whose usernames each client has been shown. */
+  private readonly seenUsernames = new WeakMap<TelegramClient, SeenUsernames>();
   /** The session string `usernames` belongs to. */
   private usernamesSession = "";
   /** Where an unfinished forum mark-as-read scan stopped, by channel id */
@@ -1213,6 +1221,7 @@ export class TelegramService {
     this.connected = false;
     this.client = null;
     this.entityCache.clear();
+    this.foundBy.clear();
     this.dialogIndex = null;
     this.dialogRead = null;
     if (!dead) return;
@@ -1248,6 +1257,10 @@ export class TelegramService {
     // before asking Telegram. Anyone can call themselves "@someone", so a message to that username
     // could go to them. Display names are matched only by resolveChat, among the dialogs.
     session.getEntityRowsByName = () => undefined;
+    const seen = new SeenUsernames();
+    seen.attach(session, (answer) => {
+      if (this.client === client) this.usernames.forgetMoved(answer);
+    });
     const client = withRpcCodes(
       new TelegramClient(session, this.apiId, this.apiHash, {
         connectionRetries: 5,
@@ -1260,7 +1273,8 @@ export class TelegramService {
       }),
     );
     const invoke = client.invoke.bind(client) as Parameters<UsernameLookups["wrap"]>[0];
-    (client as { invoke: unknown }).invoke = this.usernames.wrap(invoke, () => this.client === client);
+    (client as { invoke: unknown }).invoke = this.usernames.wrap(invoke, () => this.client === client, seen);
+    this.seenUsernames.set(client, seen);
     return client;
   }
 
@@ -1622,6 +1636,7 @@ export class TelegramService {
         this.connected = true;
         this.adoptUsernames();
         this.entityCache.clear();
+        this.foundBy.clear();
         this.dialogIndex = null;
         this.dialogRead = null;
         if (oldClient) {
@@ -3184,20 +3199,37 @@ export class TelegramService {
     }
 
     const cached = this.entityCache.get(chatId);
-    if (cached) return cached;
+    if (cached && this.isStillAt(client, chatId, cached)) return cached;
 
     // First try direct resolve (username, phone)
     try {
-      const entity = await client.getEntity(chatId);
+      // teleproto looks a name up every time; Telegram may have just shown whose it is.
+      const name = isAddress(chatId) || this.foundBy.get(chatId) === "username" ? usernameIn(chatId) : undefined;
+      const shown = name && this.seenUsernames.get(client)?.fresh(name);
+      let entity: ChatEntity | undefined;
+      if (shown) {
+        entity = await client.getEntity(shown).catch((e: unknown) => {
+          if (GONE_PEER_RE.test(e instanceof Error ? e.message : String(e))) return undefined;
+          throw e;
+        });
+        // The answer may be the very one that shows the username gone.
+        if (entity && !this.isStillAt(client, chatId, entity)) entity = undefined;
+        const seen = this.seenUsernames.get(client);
+        // Not a newer owner that came up meanwhile.
+        if (!entity && seen?.fresh(name as string) === shown) seen.forget(name as string);
+      }
+      entity ??= await client.getEntity(chatId);
       this.assertSameClient(client);
       this.entityCache.set(chatId, entity);
+      this.foundBy.set(chatId, "username");
       return entity;
     } catch (e) {
       if (e instanceof ChatLookupError) throw e;
       // A flood wait or a network failure does not say that there is no such username.
       if (!isUnknownPeerError(e)) throw e;
       // An address is nothing else: a chat titled "@name" may belong to anyone.
-      if (isAddress(chatId)) throw cannotFindChatError(chatId);
+      // Nor does what was a username turn into the title of some other chat.
+      if (isAddress(chatId) || this.foundBy.get(chatId) === "username") throw cannotFindChatError(chatId);
       // Fall through to dialog search
     }
 
@@ -3212,6 +3244,7 @@ export class TelegramService {
     const named = exact.length > 0 ? exact : dialogs.filter((d) => d.title?.toLowerCase().includes(query));
     if (named.length === 1 && named[0].entity) {
       this.entityCache.set(chatId, named[0].entity);
+      this.foundBy.set(chatId, "title");
       return named[0].entity;
     }
     if (named.length > 1) {
@@ -3220,6 +3253,18 @@ export class TelegramService {
     }
 
     throw cannotFindChatError(chatId);
+  }
+
+  /**
+   * Whether a chat kept under `ref` may still be used for it: one found by its username only while
+   * Telegram has recently shown that username on it. A chat found by its title stays, as before.
+   */
+  private isStillAt(client: TelegramClient, ref: string, entity: ChatEntity): boolean {
+    const name = usernameIn(ref);
+    const seen = this.seenUsernames.get(client);
+    if (!name || !seen || this.foundBy.get(ref) === "title") return true;
+    const owner = seen.fresh(name);
+    return owner !== undefined && getPeerId(owner) === getPeerId(entity);
   }
 
   /**
@@ -3241,21 +3286,26 @@ export class TelegramService {
    * resolvePeer for reading messages: an @username found within the last day is not looked up
    * again, and while Telegram refuses lookups it is searched for among the account's chats. Never
    * for sending or changing, nor where the answer names the chat's ID: both sources may be behind
-   * a username that has moved to somebody else. (Within one connection teleproto also keeps the
-   * usernames it has seen, for every call; this does not change that.)
+   * a username that has moved to somebody else.
    */
   private async resolvePeerToRead(ref: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
     const client = this.client;
     const chatId = normalizeChatRef(ref);
     const name = chatId === "me" || NUMERIC_ID_RE.test(chatId) ? undefined : usernameIn(chatId);
     if (!client || !name) return this.resolvePeer(ref);
-    const known = this.usernames.recall(name);
-    if (known) return known;
-    if (this.usernames.paused) {
+    // A name without "@" may be meant as a title: that is for resolveChat to tell, once.
+    const kind = isAddress(chatId) ? "username" : this.foundBy.get(chatId);
+    if (kind === "title") return this.resolvePeer(ref);
+    let known: Api.TypeInputPeer | ChatEntity | undefined = this.usernames.recall(name);
+    if (!known && kind === "username") known = this.seenUsernames.get(client)?.last(name);
+    if (!known && this.usernames.paused) {
       const { entities } = await this.deeperDialogEntities(client);
       this.assertSameClient(client);
-      const own = this.usernames.findOwn(name, entities);
-      if (own) return own;
+      known = this.usernames.findOwn(name, entities);
+    }
+    if (known) {
+      this.foundBy.set(chatId, "username");
+      return known;
     }
     return this.resolvePeer(ref);
   }

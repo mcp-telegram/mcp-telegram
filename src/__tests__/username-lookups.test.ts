@@ -38,6 +38,8 @@ type Internals = {
   sessionString: string;
   createClient(s: StringSession): TelegramClient;
   adoptUsernames(): void;
+  entityCache: Map<string, unknown>;
+  foundBy: Map<string, unknown>;
   clearSession(): Promise<void>;
 };
 
@@ -47,6 +49,8 @@ describe("username lookups", () => {
   let ownChats: Api.Channel[];
   let lookups: string[];
   let historyOf: string[];
+  let getUsers: unknown[] | undefined;
+  let sentTo: string[];
   let lookupOptions: unknown[];
   let floodSeconds: number;
   let historyError: Error | undefined;
@@ -61,6 +65,8 @@ describe("username lookups", () => {
     const client = inner().createClient(new StringSession(""));
     clients.push(client);
     inner().adoptUsernames();
+    inner().entityCache.clear();
+    inner().foundBy.clear();
     inner().client = client;
     inner().connected = true;
   };
@@ -71,12 +77,14 @@ describe("username lookups", () => {
     ownChats = [];
     lookups = [];
     historyOf = [];
+    getUsers = undefined;
+    sentTo = [];
     lookupOptions = [];
     floodSeconds = 0;
     historyError = undefined;
     outcomes = [];
     clients = [];
-    mock.method(TelegramClient.prototype, "invoke", async (request: unknown, _dc: unknown, options: unknown) => {
+    const answer = async (request: unknown, options: unknown) => {
       if (request instanceof Api.contacts.ResolveUsername) {
         lookupOptions.push(options);
         lookups.push(request.username);
@@ -86,7 +94,17 @@ describe("username lookups", () => {
           throw RPCMessageToError(new Api.RpcError({ errorCode: 400, errorMessage: "USERNAME_NOT_OCCUPIED" }), request);
         return resolved(owner);
       }
-      if (request instanceof Api.users.GetUsers) return [...owners.values()];
+      if (request instanceof Api.users.GetUsers) return getUsers ?? [...owners.values()];
+      if (request instanceof Api.channels.GetParticipant) throw historyError;
+      if (request instanceof Api.messages.GetReplies) {
+        throw RPCMessageToError(new Api.RpcError({ errorCode: 400, errorMessage: "PEER_ID_INVALID" }), request);
+      }
+      if (request instanceof Api.channels.GetChannels) {
+        if (historyError) throw historyError;
+        const ids = request.id.map((c) => (c as Api.InputChannel).channelId.toString());
+        const chats = [...owners.values(), ...ownChats].filter((c) => ids.includes(c.id.toString()));
+        return new Api.messages.Chats({ chats: chats.slice(0, 1) });
+      }
       if (request instanceof Api.messages.GetHistory || request instanceof Api.messages.Search) {
         const { peer } = request;
         const id =
@@ -96,11 +114,29 @@ describe("username lookups", () => {
         const known = [...owners.values(), ...ownChats].filter((c) => c.id.toString() === id);
         return new Api.messages.Messages({ messages: [], topics: [], chats: known.slice(0, 1), users: [] });
       }
+      if (request instanceof Api.messages.SendMessage) {
+        sentTo.push((request.peer as Api.InputPeerChannel).channelId.toString());
+        return new Api.UpdateShortSentMessage({ id: 1, pts: 1, ptsCount: 1, date: 0 });
+      }
       throw new Error(`unexpected request ${(request as { className?: string }).className}`);
-    });
-    mock.method(TelegramClient.prototype, "iterDialogs", async function* () {
+    };
+    // teleproto's own invoke tells the session about every chat in an answer.
+    mock.method(
+      TelegramClient.prototype,
+      "invoke",
+      async function (this: TelegramClient, request: unknown, _dc: unknown, options: unknown) {
+        const result = await answer(request, options);
+        await this.session.processEntities(result);
+        return result;
+      },
+    );
+    mock.method(TelegramClient.prototype, "iterDialogs", async function* (this: TelegramClient) {
+      await this.session.processEntities({ chats: ownChats, users: [] });
       for (const entity of ownChats) yield { entity };
     });
+    mock.method(TelegramClient.prototype, "getDialogs", async () =>
+      ownChats.map((entity) => ({ entity, title: entity.title })),
+    );
     service = new TelegramService(1, "hash", { sessionPath: "/nonexistent/session" });
     service.onUsernameLookup = (outcome) => outcomes.push(outcome);
     reconnect();
@@ -151,9 +187,353 @@ describe("username lookups", () => {
     await service.getMessages("@news", 5);
     reconnect();
     owners.set("news", channel(2, "news"));
-    // The send itself is not answered here; what matters is whom it was going to.
-    await assert.rejects(service.sendMessage("@news", "hi"), /unexpected request messages\.SendMessage/);
+    await service.sendMessage("@news", "hi");
     assert.equal(lookups.length, 2);
+    assert.deepEqual(sentTo, ["2"]);
+  });
+
+  describe("sending within one connection", () => {
+    for (const ref of ["@news", "news", "https://t.me/news"]) {
+      it(`${ref}: asks again an hour after Telegram last showed the username`, async () => {
+        await service.sendMessage(ref, "1");
+        mock.timers.tick(HOUR - 1);
+        await service.sendMessage(ref, "2");
+        assert.equal(lookups.length, 1);
+        owners.set("news", channel(2, "news"));
+        mock.timers.tick(1);
+        await service.sendMessage(ref, "3");
+        assert.equal(lookups.length, 2);
+        assert.deepEqual(sentTo, ["1", "1", "2"]);
+      });
+
+      it(`${ref}: goes to the new owner as soon as Telegram shows one`, async () => {
+        await service.sendMessage(ref, "1");
+        // The former owner is not in the answer, so nothing says that it lost the username.
+        ownChats = [channel(2, "news")];
+        for await (const _ of (inner().client as TelegramClient).iterDialogs({}));
+        owners.set("news", channel(2, "news"));
+        await service.sendMessage(ref, "2");
+        assert.deepEqual(sentTo, ["1", "2"]);
+      });
+
+      it(`${ref}: does not go to a chat that Telegram shows without the username`, async () => {
+        await service.sendMessage(ref, "1");
+        ownChats = [channel(1, "archive")];
+        for await (const _ of (inner().client as TelegramClient).iterDialogs({}));
+        owners.delete("news");
+        await assert.rejects(service.sendMessage(ref, "2"), /news/);
+        assert.deepEqual(sentTo, ["1"]);
+      });
+    }
+
+    it("a chat seen again counts as fresh", async () => {
+      await service.sendMessage("@news", "1");
+      mock.timers.tick(HOUR - 1);
+      await service.getMessages("@news", 5);
+      mock.timers.tick(HOUR - 1);
+      await service.sendMessage("@news", "2");
+      assert.equal(lookups.length, 1);
+    });
+
+    it("an extra username works, an inactive one does not", async () => {
+      const usernames = [
+        new Api.Username({ username: "Extra", active: true }),
+        new Api.Username({ username: "former", active: false }),
+      ];
+      ownChats = [channel(1, undefined, { usernames })];
+      for await (const _ of (inner().client as TelegramClient).iterDialogs({}));
+      await service.sendMessage("@extra", "1");
+      assert.equal(lookups.length, 0);
+      await assert.rejects(service.sendMessage("@former", "2"), /former/);
+      assert.deepEqual(sentTo, ["1"]);
+    });
+
+    it("a username that no longer exists is forgotten, not used until its hour is over", async () => {
+      await service.sendMessage("@news", "1");
+      owners.delete("news");
+      await assert.rejects(service.getProfile("@news"), /news/);
+      await assert.rejects(service.sendMessage("@news", "2"), /news/);
+      assert.deepEqual(sentTo, ["1"]);
+    });
+
+    it("a chat found by its title is kept, without lookups each time", async () => {
+      ownChats = [channel(4, "something", { title: "Work" })];
+      await service.sendMessage("Work", "1");
+      mock.timers.tick(2 * HOUR);
+      await service.sendMessage("Work", "2");
+      assert.deepEqual(lookups, ["work"]);
+      assert.deepEqual(sentTo, ["4", "4"]);
+    });
+
+    it("a username that lost its chat does not become the title of another one", async () => {
+      await service.sendMessage("news", "1");
+      ownChats = [channel(1, "archive"), channel(5, "desk", { title: "News Desk" })];
+      for await (const _ of (inner().client as TelegramClient).iterDialogs({}));
+      owners.delete("news");
+      for (let i = 0; i < 2; i++) await assert.rejects(service.sendMessage("news", "2"), /Cannot find chat/);
+      assert.deepEqual(sentTo, ["1"]);
+    });
+
+    it("reads and sends agree after an update that nobody asked for", async () => {
+      await service.getMessages("@news", 5);
+      await (inner().client as TelegramClient).session.processEntities({ chats: [channel(2, "news")], users: [] });
+      owners.set("news", channel(2, "news"));
+      await service.getMessages("@news", 5);
+      await service.sendMessage("@news", "1");
+      assert.deepEqual(historyOf, ["1", "2"]);
+      assert.deepEqual(sentTo, ["2"]);
+    });
+
+    it("a chat closed to the account loses its username", async () => {
+      await service.sendMessage("@news", "1");
+      const closed = new Api.ChannelForbidden({ id: bigInt(1), accessHash: bigInt(7), title: "Channel 1" });
+      await (inner().client as TelegramClient).session.processEntities({ chats: [closed], users: [] });
+      owners.set("news", channel(2, "news"));
+      await service.sendMessage("@news", "2");
+      await service.getMessages("@news", 5);
+      assert.deepEqual([sentTo, historyOf], [["1", "2"], ["2"]]);
+    });
+
+    it("the account's own username works more than once", async () => {
+      const self = new Api.User({
+        id: bigInt(9),
+        accessHash: bigInt(63),
+        firstName: "Me",
+        username: "myself",
+        self: true,
+      });
+      owners.set("myself", self as unknown as Api.Channel);
+      for (const ref of ["myself", "myself", "@myself"]) {
+        assert.equal(((await service.resolveChat(ref)) as Api.User).id.toString(), "9");
+      }
+      assert.equal(lookups.length, 1);
+    });
+
+    const show = (entity: unknown) =>
+      (inner().client as TelegramClient).session.processEntities({ chats: [entity], users: [] });
+
+    it("a name read as a username is not sent to as a title", async () => {
+      await service.getMessages("news", 5);
+      reconnect();
+      await service.getMessages("news", 5); // remembered, not looked up
+      ownChats = [channel(1, "archive"), channel(5, "desk", { title: "News Desk" })];
+      for await (const _ of (inner().client as TelegramClient).iterDialogs({}));
+      owners.delete("news");
+      await assert.rejects(service.sendMessage("news", "1"), /Cannot find chat/);
+      assert.deepEqual(sentTo, []);
+    });
+
+    it("a chat found by its title is the same for reading and sending", async () => {
+      ownChats = [channel(4, "something", { title: "Work" })];
+      await service.sendMessage("Work", "1");
+      await show(channel(2, "work"));
+      owners.set("work", channel(2, "work"));
+      await (inner().client as TelegramClient).getEntity("@work");
+      await service.getMessages("Work", 5);
+      await service.sendMessage("Work", "2");
+      assert.deepEqual([historyOf, sentTo], [["4"], ["4", "4"]]);
+    });
+
+    it("the former owner is dropped even if the new one cannot be written to yet", async () => {
+      await service.sendMessage("@news", "1");
+      await show(channel(2, "news", { accessHash: undefined }));
+      owners.set("news", channel(2, "news"));
+      await service.sendMessage("@news", "2");
+      assert.deepEqual(sentTo, ["1", "2"]);
+    });
+
+    it("a changed username is noticed in an update and in the answer to one's own change", async () => {
+      const ann = (username: string) =>
+        new Api.User({ id: bigInt(9), accessHash: bigInt(63), firstName: "Ann", username }) as unknown as Api.Channel;
+      const usernames = [new Api.Username({ username: "ann_new", active: true })];
+      const update = new Api.UpdateUserName({ userId: bigInt(9), firstName: "Ann", lastName: "", usernames });
+      const changes = [
+        new Api.UpdateShort({ update, date: 0 }),
+        new Api.Updates({ updates: [update], users: [], chats: [], date: 0, seq: 0 }),
+        new Api.updates.Difference({
+          newMessages: [],
+          newEncryptedMessages: [],
+          otherUpdates: [update],
+          chats: [],
+          users: [],
+          state: new Api.updates.State({ pts: 1, qts: 0, date: 0, seq: 0, unreadCount: 0 }),
+        }),
+        ann("ann_new"),
+      ];
+      for (const change of changes) {
+        owners.set("ann_lee", ann("ann_lee"));
+        reconnect();
+        await service.getMessages("@ann_lee", 5);
+        await (inner().client as TelegramClient).session.processEntities(change);
+        owners.delete("ann_lee");
+        await assert.rejects(service.sendMessage("@ann_lee", "1"), /ann_lee/, change.className);
+        await assert.rejects(service.getMessages("@ann_lee", 5), /ann_lee/, change.className);
+      }
+    });
+
+    it("reading does not ask again, however long the connection lasts", async () => {
+      for (const ref of ["@news", "news"]) {
+        reconnect(ref);
+        lookups = [];
+        await service.getMessages(ref, 5);
+        mock.timers.tick(30 * HOUR);
+        await service.getMessages(ref, 5);
+        assert.equal(lookups.length, 1, ref);
+      }
+    });
+
+    it("a chat sent in part takes the username from the former owner, but loses none itself", async () => {
+      await service.sendMessage("@news", "1");
+      await show(channel(1, undefined, { min: true }));
+      await service.sendMessage("@news", "2");
+      assert.equal(lookups.length, 1);
+      await show(channel(2, "news", { min: true }));
+      owners.set("news", channel(2, "news"));
+      await service.sendMessage("@news", "3");
+      assert.equal(lookups.length, 2);
+      assert.deepEqual(sentTo, ["1", "1", "2"]);
+    });
+
+    it("a chat found by a username that its answer did not show is not taken for a title", async () => {
+      owners.set("news", channel(1, undefined, { min: true }));
+      await service.resolveChat("news");
+      owners.set("news", channel(2, "news"));
+      await service.sendMessage("news", "1");
+      await service.getMessages("news", 5);
+      assert.deepEqual([sentTo, historyOf], [["2"], ["2"]]);
+    });
+
+    it("an answer about the username counts even if the chat in it does not show the username", async () => {
+      await show(channel(1, undefined, { usernames: [new Api.Username({ username: "news", active: true })] }));
+      owners.set("news", channel(2, undefined, { min: true }));
+      await (inner().client as TelegramClient).getEntity("@news");
+      owners.set("news", channel(2));
+      await service.sendMessage("@news", "1");
+      await service.sendMessage("@news", "2");
+      assert.deepEqual(sentTo, ["2", "2"]);
+      assert.equal(lookups.length, 2);
+    });
+
+    it("a new owner that Telegram has shown is written to during a pause as well", async () => {
+      for (const ref of ["@news", "news", "https://t.me/news"]) {
+        reconnect(ref);
+        floodSeconds = 0;
+        owners.set("news", channel(1, "news"));
+        await service.sendMessage(ref, "1");
+        owners.set("news", channel(2, "news"));
+        await show(channel(2, "news"));
+        floodSeconds = 600;
+        await assert.rejects(service.sendMessage("@anything", "x"), /paused/);
+        await service.sendMessage(ref, "2");
+      }
+      assert.deepEqual(sentTo, ["1", "2", "1", "2", "1", "2"]);
+    });
+
+    it("a rename that shows only while the chat is being fetched is not missed", async () => {
+      await show(channel(1, "news"));
+      ownChats = [channel(1, "archive")];
+      owners.set("news", channel(2, "news"));
+      await service.sendMessage("https://t.me/news", "1");
+      assert.deepEqual(sentTo, ["2"]);
+    });
+
+    it("a username missing from its chat is dropped with the chat's other ones", async () => {
+      owners.set("news", channel(1, "other"));
+      await service.sendMessage("@news", "1");
+      await show(channel(1, "archive"));
+      owners.set("news", channel(2, "news"));
+      await service.sendMessage("@news", "2");
+      assert.deepEqual(sentTo, ["1", "2"]);
+    });
+
+    it("a chat that cannot be fetched any more is looked up again", async () => {
+      owners.set("news", channel(2, "news"));
+      historyError = RPCMessageToError(
+        new Api.RpcError({ errorCode: 400, errorMessage: "CHANNEL_PRIVATE" }),
+        new Api.messages.GetDialogFilters(),
+      );
+      const deleted = new Api.User({ id: bigInt(9), accessHash: bigInt(63), firstName: "Ann", username: "news" });
+      getUsers = [new Api.UserEmpty({ id: bigInt(9) })];
+      for (const gone of [channel(1, "news"), deleted]) {
+        await show(gone);
+        await service.sendMessage("https://t.me/news", "1");
+        inner().entityCache.clear();
+      }
+      assert.deepEqual(sentTo, ["2", "2"]);
+      // A failure that says nothing about the chat is not a reason to look elsewhere.
+      historyError = new Error("connection lost");
+      await show(channel(1, "news"));
+      await assert.rejects(service.sendMessage("https://t.me/news", "2"), /connection lost/);
+    });
+
+    it("a private chat without reply threads is not a stale one", async () => {
+      const ann = new Api.User({ id: bigInt(9), accessHash: bigInt(63), firstName: "Ann", username: "alice" });
+      owners.set("alice", ann as unknown as Api.Channel);
+      await service.getMessages("@alice", 5);
+      assert.deepEqual(await service.getReplies("@alice", 1, 5), []);
+      await service.resolveChat("@alice");
+      await service.getMessages("@alice", 5);
+      assert.equal(lookups.length, 1);
+    });
+
+    it("an error about another argument does not cost the channel its username", async () => {
+      await service.getMessages("@news", 5);
+      const channelId = new Api.InputChannel({ channelId: bigInt(1), accessHash: bigInt(7) });
+      const client = inner().client as TelegramClient;
+      const kick = (code: string) => {
+        historyError = RPCMessageToError(
+          new Api.RpcError({ errorCode: 400, errorMessage: code }),
+          new Api.messages.GetDialogFilters(),
+        );
+        return assert.rejects(
+          client.invoke(new Api.channels.GetParticipant({ channel: channelId, participant: "me" })),
+        );
+      };
+      await kick("USER_ID_INVALID");
+      historyError = undefined;
+      await service.sendMessage("@news", "1");
+      assert.equal(lookups.length, 1);
+      await kick("CHANNEL_INVALID");
+      historyError = undefined;
+      await service.sendMessage("@news", "2");
+      assert.equal(lookups.length, 2);
+    });
+
+    it("keeps a limited number of names, the latest ones", async () => {
+      await show(channel(1, "news"));
+      await show(channel(2, "early"));
+      await show(channel(1, "news")); // seen again, so not the oldest
+      for (let id = 10; id < 10 + 4999; id++) await show(channel(id, `chat${id}`));
+      const { seenUsernames, client } = service as unknown as {
+        seenUsernames: WeakMap<object, { owners: Map<string, unknown>; names: Map<string, unknown> }>;
+        client: object;
+      };
+      const seen = seenUsernames.get(client);
+      assert.equal(seen?.owners.size, 5000);
+      assert.equal(seen?.names.size, 5000);
+      assert.deepEqual([seen?.owners.has("news"), seen?.owners.has("early")], [true, false]);
+    });
+
+    it("a deleted user loses all usernames", async () => {
+      const usernames = [new Api.Username({ username: "news", active: true })];
+      const ann = new Api.User({ id: bigInt(9), accessHash: bigInt(63), firstName: "Ann", usernames });
+      await show(ann);
+      await (inner().client as TelegramClient).session.processEntities([new Api.UserEmpty({ id: bigInt(9) })]);
+      await service.sendMessage("@news", "1");
+      await service.getMessages("@news", 5);
+      assert.deepEqual([sentTo, historyOf], [["1"], ["1"]]);
+    });
+
+    it("a name read from the own list during a pause is not sent to as a title", async () => {
+      floodSeconds = 600;
+      ownChats = [channel(4, "mine"), channel(5, "desk", { title: "Mine Desk" })];
+      await assert.rejects(service.getMessages("@anything", 5), /paused/);
+      await service.getMessages("mine", 5);
+      floodSeconds = 0;
+      mock.timers.tick(HOUR);
+      await assert.rejects(service.sendMessage("mine", "1"), /Cannot find chat/);
+      assert.deepEqual([historyOf, sentTo], [["4"], []]);
+    });
   });
 
   it("does not carry names over to another account or past a logout", async () => {
@@ -204,8 +584,10 @@ describe("username lookups", () => {
       ["other", channel(2, "other", { usernames: [new Api.Username({ username: "News", active: true })] })],
     ]);
     await (inner().client as TelegramClient).getEntity("@other"); // no history request follows
-    await assert.rejects(service.getMessages("@news", 5), /news/);
+    await service.getMessages("@news", 5);
+    assert.deepEqual(historyOf, ["1", "2"]);
 
+    reconnect();
     owners.set("news", channel(1, "news"));
     await service.getMessages("@news", 5);
     owners.delete("news");
@@ -254,6 +636,17 @@ describe("username lookups", () => {
     historyError = undefined;
     await service.getMessages("@news", 5);
     assert.equal(lookups.length, 2);
+
+    // The same when this very connection has seen the name.
+    historyError = RPCMessageToError(
+      new Api.RpcError({ errorCode: 400, errorMessage: "CHANNEL_PRIVATE" }),
+      new Api.messages.GetDialogFilters(),
+    );
+    await assert.rejects(service.getMessages("@news", 5), /CHANNEL_PRIVATE/);
+    historyError = undefined;
+    owners.set("news", channel(2, "news"));
+    await service.getMessages("@news", 5);
+    assert.equal(historyOf.at(-1), "2");
   });
 
   describe("while Telegram refuses lookups", () => {

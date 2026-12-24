@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.56.2](https://github.com/mcp-telegram/mcp-telegram/compare/v1.56.1...v1.56.2) (2026-12-24)
+
+
+### Fixed
+
+* a message by [@username](https://github.com/username) does not go to its former owner ([#198](https://github.com/mcp-telegram/mcp-telegram/issues/198)) ([ee49dfb](https://github.com/mcp-telegram/mcp-telegram/commit/ee49dfbbce2e0d0fcb326ffb56321b747bfee8bc))
+
 ## [1.56.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.56.0...v1.56.1) (2026-12-24)
 
 

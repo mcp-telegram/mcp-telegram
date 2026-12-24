@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.55.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.55.0...v1.55.1) (2026-12-24)
+
+
+### Fixed
+
+* delete remembered usernames after 24 hours ([#192](https://github.com/mcp-telegram/mcp-telegram/issues/192)) ([9daa52d](https://github.com/mcp-telegram/mcp-telegram/commit/9daa52d6a6337f27c21201a27a3047027a067bd4))
+
 ## [1.55.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.54.2...v1.55.0) (2026-12-24)
 
 

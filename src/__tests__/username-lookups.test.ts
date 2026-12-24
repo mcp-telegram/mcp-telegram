@@ -127,6 +127,26 @@ describe("username lookups", () => {
     assert.equal(lookups.length, 2);
   });
 
+  it("deletes a name when its day is over, also while nothing is asked", async () => {
+    const names = () => [
+      ...(service as unknown as { usernames: { known: Map<string, unknown> } }).usernames.known.keys(),
+    ];
+    // Only here: teleproto waits on real timers when a client is closed.
+    mock.timers.reset();
+    mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_800_000_000_000 });
+    await service.getMessages("@news", 5);
+    mock.timers.tick(10 * HOUR);
+    owners.set("later", channel(3, "later"));
+    await service.getMessages("@later", 5);
+    mock.timers.tick(14 * HOUR - 1);
+    assert.deepEqual(names(), ["news", "later"]);
+    mock.timers.tick(1);
+    assert.deepEqual(names(), ["later"]);
+    mock.timers.tick(10 * HOUR);
+    assert.deepEqual(names(), []);
+    mock.timers.reset();
+  });
+
   it("asks Telegram again before sending", async () => {
     await service.getMessages("@news", 5);
     reconnect();

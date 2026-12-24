@@ -60,10 +60,13 @@ function pausedText(seconds: number): string {
 export class UsernameLookups {
   private known = new Map<string, { peer: Api.TypeInputPeer; id: string; at: number }>();
   private pausedUntil = 0;
+  private cleanup: ReturnType<typeof setTimeout> | undefined;
   onLookup: ((outcome: UsernameLookupOutcome) => void) | undefined;
 
   reset(): void {
     this.known.clear();
+    clearTimeout(this.cleanup);
+    this.cleanup = undefined;
     this.pausedUntil = 0;
   }
 
@@ -147,6 +150,23 @@ export class UsernameLookups {
     // Inserted anew, so the map stays ordered by age and the first name is the oldest.
     this.known.set(name, { peer: getInputPeer(entity), id, at: Date.now() });
     if (this.known.size > REMEMBER_MAX) this.known.delete(this.known.keys().next().value as string);
+    this.scheduleCleanup();
+  }
+
+  /** Names are deleted when their day is over, not only ignored, also while the account is idle. */
+  private scheduleCleanup(): void {
+    const oldest = this.known.values().next().value;
+    if (this.cleanup || !oldest) return;
+    this.cleanup = setTimeout(
+      () => {
+        this.cleanup = undefined;
+        for (const [name, { at }] of this.known) if (Date.now() - at >= REMEMBER_MS) this.known.delete(name);
+        this.scheduleCleanup();
+      },
+      Math.max(0, oldest.at + REMEMBER_MS - Date.now()),
+    );
+    // Must not keep the process alive.
+    this.cleanup.unref();
   }
 
   /** Telegram sends the chats of an answer with their current usernames: drop the names that moved. */

@@ -154,7 +154,8 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
   server.registerTool(
     "telegram-search-global",
     {
-      description: "Search messages globally across all public Telegram chats and channels",
+      description:
+        "Search messages by text across all chats of this account: private chats, groups, channels and Saved Messages",
       inputSchema: {
         query: z.string().describe("Search text"),
         limit: z.number().default(20).describe("Max results"),
@@ -214,7 +215,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
   server.registerTool(
     "telegram-delete-message",
     {
-      description: "Delete messages in a Telegram chat",
+      description: "Delete messages in a Telegram chat for everyone, not only for you. Irreversible.",
       inputSchema: {
         chatId: z.string().describe("Chat ID or username"),
         messageIds: z.array(z.number()).describe("Array of message IDs to delete"),

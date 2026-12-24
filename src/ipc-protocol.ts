@@ -14,6 +14,15 @@ export interface IpcToolRequest {
   args: Record<string, unknown>;
 }
 
+/**
+ * Client → Master: the caller gave up on this tool call. There is no reply. A master older than
+ * this message ignores it.
+ */
+export interface IpcToolCancel {
+  type: "tool_cancel";
+  id: string;
+}
+
 /** Master → Client: tool result */
 export interface IpcToolResponse {
   type: "tool_response";
@@ -44,7 +53,7 @@ export interface IpcLoginDone {
   error?: string;
 }
 
-export type IpcMessage = IpcToolRequest | IpcToolResponse | IpcLoginStart | IpcLoginQr | IpcLoginDone;
+export type IpcMessage = IpcToolRequest | IpcToolCancel | IpcToolResponse | IpcLoginStart | IpcLoginQr | IpcLoginDone;
 
 /** Encode a message as newline-delimited JSON */
 export function encodeMessage(msg: IpcMessage): string {
@@ -73,6 +82,7 @@ function isIpcMessage(m: Partial<IpcMessage>): m is IpcMessage {
   if (!m || typeof m !== "object" || typeof m.type !== "string" || typeof m.id !== "string") return false;
   return (
     m.type === "tool" ||
+    m.type === "tool_cancel" ||
     m.type === "tool_response" ||
     m.type === "login_start" ||
     m.type === "login_qr" ||

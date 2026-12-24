@@ -18,7 +18,7 @@ const IPC_CALL_TIMEOUT_MS = 30_000;
 const LOGIN_FLOW_TIMEOUT_MS = 360_000; // 6 min — QR has ~5 min server-side window
 const MAX_RECONNECT_ATTEMPTS = 5;
 
-type PendingCall = { resolve: (r: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
+type PendingCall = { resolve: (r: unknown) => void; reject: (e: Error) => void };
 type PendingLogin = {
   onQr: (url: string) => void;
   resolve: (done: IpcLoginDone) => void;
@@ -86,10 +86,7 @@ export class IpcClient {
 
         s.on("close", () => {
           this.connected = false;
-          for (const [, p] of this.pending) {
-            clearTimeout(p.timer);
-            p.reject(new Error("IPC connection closed"));
-          }
+          for (const [, p] of this.pending) p.reject(new Error("IPC connection closed"));
           this.pending.clear();
           for (const [, l] of this.pendingLogins) {
             clearTimeout(l.timer);
@@ -121,7 +118,6 @@ export class IpcClient {
     if (msg.type === "tool_response") {
       const pending = this.pending.get(msg.id);
       if (!pending) return;
-      clearTimeout(pending.timer);
       this.pending.delete(msg.id);
       if (msg.error) pending.reject(new Error(msg.error));
       else pending.resolve(msg.result);
@@ -140,27 +136,44 @@ export class IpcClient {
       login.resolve(msg);
       return;
     }
-    // tool / login_start are client→master only; ignored if received
+    // tool / tool_cancel / login_start are client→master only; ignored if received
   }
 
   isConnected(): boolean {
     return this.connected;
   }
 
-  async call(tool: string, args: Record<string, unknown>): Promise<unknown> {
+  /**
+   * `signal`: the caller cancelled the call or timed out. The master is told, as it is when our own
+   * time runs out: it would go on with a call that has probably been repeated, and a message would
+   * be sent twice.
+   */
+  async call(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     if (!this.socket || !this.connected) {
       throw new Error("IPC client not connected");
     }
+    if (signal?.aborted) throw new Error(`Call cancelled: ${tool}`);
     const id = randomUUID();
     const socket = this.socket;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`IPC call timeout: ${tool}`));
-      }, this.callTimeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      socket.write(encodeMessage({ type: "tool", id, tool, args }));
-    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      return await new Promise((resolve, reject) => {
+        const giveUp = (why: string) => {
+          socket.write(encodeMessage({ type: "tool_cancel", id }));
+          reject(new Error(`${why}: ${tool}`));
+        };
+        timer = setTimeout(() => giveUp("IPC call timeout"), this.callTimeoutMs);
+        onAbort = () => giveUp("Call cancelled");
+        signal?.addEventListener("abort", onAbort, { once: true });
+        this.pending.set(id, { resolve, reject });
+        socket.write(encodeMessage({ type: "tool", id, tool, args }));
+      });
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      this.pending.delete(id);
+    }
   }
 
   /** Request QR login flow from master. `onQr` fires for each QR URL frame (refreshes ~every 10s).
@@ -184,10 +197,7 @@ export class IpcClient {
 
   destroy() {
     this.destroyed = true;
-    for (const [, p] of this.pending) {
-      clearTimeout(p.timer);
-      p.reject(new Error("IPC client destroyed"));
-    }
+    for (const [, p] of this.pending) p.reject(new Error("IPC client destroyed"));
     this.pending.clear();
     for (const [, l] of this.pendingLogins) {
       clearTimeout(l.timer);
@@ -200,11 +210,15 @@ export class IpcClient {
   }
 }
 
-function wireIpcProxies(server: McpServer, ipc: IpcClient): void {
-  const s = server as unknown as McpServerInternal;
-  for (const [name, tool] of Object.entries(s._registeredTools)) {
+/** Exported for tests. */
+export function wireIpcProxies(server: McpServerInternal, ipc: IpcClient): void {
+  for (const [name, tool] of Object.entries(server._registeredTools)) {
     Object.assign(tool, {
-      handler: (args: Record<string, unknown>) => ipc.call(name, args),
+      handler: (...call: unknown[]) => {
+        // (args, extra) for a tool with an input schema, (extra) for one without.
+        const args = call.length > 1 ? (call[0] as Record<string, unknown>) : {};
+        return ipc.call(name, args, (call.at(-1) as { signal?: AbortSignal } | undefined)?.signal);
+      },
     });
   }
 }
@@ -245,7 +259,7 @@ export async function runClient(apiId: number, apiHash: string, version: string)
   registerTools(server, telegram);
 
   // Replace all handlers with IPC-forwarding versions
-  wireIpcProxies(server, ipc);
+  wireIpcProxies(server as unknown as McpServerInternal, ipc);
 
   // Parent closed stdio → exit so parent can spawn a fresh instance cleanly
   process.stdin.on("end", () => process.exit(0));

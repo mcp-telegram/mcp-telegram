@@ -90,7 +90,9 @@ export function handleClient(
   const toolCallTimeoutMs = opts.toolCallTimeoutMs ?? TOOL_CALL_TIMEOUT_MS;
   let buf = "";
   let processing = false;
-  const queue: Array<{ msg: IpcMessage; signal: AbortSignal }> = [];
+  const queue: Array<{ msg: IpcMessage; signal: AbortSignal; cancelled: AbortSignal }> = [];
+  // Tool calls of this client that are queued or running, by request id.
+  const calls = new Map<string, AbortController>();
 
   // Per-socket FIFO: messages from one client execute in arrival order.
   // Parallelism across DIFFERENT clients is enforced by globalLock (acquired per handler),
@@ -101,9 +103,10 @@ export function handleClient(
     while (queue.length > 0) {
       const next = queue.shift();
       if (!next) break;
-      const { msg, signal } = next;
+      const { msg, signal, cancelled } = next;
       if (msg.type === "tool") {
-        await handleToolRequest(socket, msg, mcpServer, telegram, signal, toolCallTimeoutMs);
+        await handleToolRequest(socket, msg, mcpServer, telegram, { signal, cancelled }, toolCallTimeoutMs);
+        calls.delete(msg.id);
       } else if (msg.type === "login_start") {
         await handleLoginStart(socket, msg, telegram);
       }
@@ -117,13 +120,25 @@ export function handleClient(
     const { messages, remaining } = parseMessages(buf);
     buf = remaining;
     const signalMs = Math.floor(toolCallTimeoutMs * TOOL_SIGNAL_SHARE);
-    for (const msg of messages) queue.push({ msg, signal: AbortSignal.timeout(signalMs) });
+    for (const msg of messages) {
+      if (msg.type === "tool_cancel") {
+        // At once, not in turn: the call it cancels is ahead of it in the queue.
+        calls.get(msg.id)?.abort();
+        continue;
+      }
+      const cancel = new AbortController();
+      if (msg.type === "tool") calls.set(msg.id, cancel);
+      const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(signalMs)]);
+      queue.push({ msg, signal, cancelled: cancel.signal });
+    }
     drainQueue();
   });
 
   // If this socket owned an in-progress QR login, abort it so globalLock
   // releases and tool calls from other clients aren't blocked for minutes.
   socket.on("close", () => {
+    // Nobody is waiting for these answers any more, and the same calls may come from a new window.
+    for (const cancel of calls.values()) cancel.abort();
     if (activeLogin && activeLogin.socket === socket) {
       activeLogin.abort.abort();
     }
@@ -140,12 +155,30 @@ function send(socket: Socket, msg: IpcMessage): void {
   if (!socket.destroyed) socket.write(encodeMessage(msg));
 }
 
+/** The lock, or undefined when `cancelled` comes first: the turn is then passed on when it comes. */
+async function acquireLock(cancelled: AbortSignal): Promise<(() => void) | undefined> {
+  if (cancelled.aborted) return undefined;
+  const lock = globalLock.acquire();
+  let onAbort = () => {};
+  const aborted = new Promise<undefined>((resolve) => {
+    onAbort = () => resolve(undefined);
+    cancelled.addEventListener("abort", onAbort, { once: true });
+  });
+  const unlock = await Promise.race([lock, aborted]);
+  cancelled.removeEventListener("abort", onAbort);
+  if (!unlock || cancelled.aborted) {
+    void lock.then((release) => release());
+    return undefined;
+  }
+  return unlock;
+}
+
 async function handleToolRequest(
   socket: Socket,
   req: IpcToolRequest,
   mcpServer: McpServerInternal,
   telegram: TelegramService,
-  signal: AbortSignal,
+  { signal, cancelled }: { signal: AbortSignal; cancelled: AbortSignal },
   timeoutMs: number = TOOL_CALL_TIMEOUT_MS,
 ) {
   const tool = mcpServer._registeredTools[req.tool];
@@ -156,10 +189,16 @@ async function handleToolRequest(
   } else {
     // telegram-logout must cancel an in-progress QR login instead of queueing behind it
     // for up to 5 minutes. Aborting releases the globalLock held by handleLoginStart.
-    if (req.tool === "telegram-logout" && activeLogin) {
+    if (req.tool === "telegram-logout" && activeLogin && !cancelled.aborted) {
       activeLogin.abort.abort();
     }
-    const unlock = await globalLock.acquire();
+    // Given up on while it waited in the queue or behind a login: it has probably been repeated.
+    // Not `signal`: a call that merely waited long may still be answered in time.
+    const unlock = await acquireLock(cancelled);
+    if (!unlock) {
+      send(socket, { ...response, error: "The call was cancelled before it started. Nothing was done." });
+      return;
+    }
     try {
       response.result = await withTimeout(tool.handler(req.args ?? {}, { signal }), timeoutMs, req.tool);
     } catch (err) {

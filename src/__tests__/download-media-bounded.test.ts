@@ -230,6 +230,78 @@ describe("downloadMediaBounded for photos", () => {
   });
 });
 
+describe('thumb: "preview"', () => {
+  type Size = {
+    className: string;
+    type: string;
+    size?: number;
+    sizes?: number[];
+    bytes?: Buffer;
+    w?: number;
+    h?: number;
+  };
+  // As Telegram sends them: the placeholder carries its bytes and no dimensions.
+  const stripped: Size = { className: "PhotoStrippedSize", type: "i", bytes: Buffer.from([1, 40, 39, 0]) };
+  const outline: Size = { className: "PhotoPathSize", type: "j", bytes: Buffer.alloc(9) };
+  const size = (type: string, w: number, h: number, bytes: number): Size => ({
+    className: "PhotoSize",
+    type,
+    w,
+    h,
+    size: bytes,
+  });
+  const s = size("s", 100, 97, 1_500);
+  const m = size("m", 320, 312, 21_000);
+  const x = size("x", 800, 779, 80_000);
+  const y: Size = { className: "PhotoSizeProgressive", type: "y", w: 1280, h: 1247, sizes: [9_000, 160_000] };
+
+  /** Which of the given sizes is asked for, by teleproto's own order. */
+  async function picked(media: object): Promise<number | undefined> {
+    let index: number | undefined;
+    const svc = new TelegramService(1, "hash");
+    const internals = svc as unknown as { client: unknown; connected: boolean };
+    internals.client = {
+      getMessages: async () => [{ media }],
+      downloadMedia: async (_m: unknown, opts: { thumb?: number }) => {
+        index = opts.thumb;
+        return Buffer.from([0xff, 0xd8, 0xff]);
+      },
+    };
+    internals.connected = true;
+    await svc.downloadMediaBounded("@chat", 1, { maxBytes: 950_000, thumb: "preview" });
+    return index;
+  }
+
+  it("skips the blurred placeholder and sizes too small to make anything out", async () => {
+    assert.equal(await picked({ photo: { sizes: [stripped, m, x, y] } }), 1);
+    assert.equal(await picked({ photo: { sizes: [y, x, m, s, stripped] } }), 2);
+    assert.equal(await picked({ photo: { sizes: [stripped, x, y] } }), 1);
+  });
+
+  it("takes the frame of a video, not an animated version", async () => {
+    const document = { size: { toString: () => "18000000" }, thumbs: [stripped, m] };
+    assert.equal(await picked({ document }), 1);
+    const videoSizes = [{ className: "VideoSize", type: "u", w: 800, h: 800, size: 30_000 }];
+    assert.equal(await picked({ photo: { sizes: [stripped, s, x], videoSizes } }), 3);
+  });
+
+  it("takes the largest there is when all are small", async () => {
+    // A sticker: an outline and one picture.
+    const sticker = { size: { toString: () => "8000" }, thumbs: [outline, size("m", 128, 128, 3_000)] };
+    assert.equal(await picked({ document: sticker }), 0);
+    assert.equal(await picked({ photo: { sizes: [stripped, s] } }), 1);
+    assert.equal(await picked({ photo: { sizes: [stripped] } }), 0);
+    const empty: Size = { className: "PhotoSizeEmpty", type: "m" };
+    assert.equal(await picked({ document: { size: { toString: () => "8000" }, thumbs: [empty, stripped] } }), 1);
+    const videoSizes = [{ className: "VideoSizeEmojiMarkup" }];
+    assert.equal(await picked({ photo: { sizes: [stripped], videoSizes } }), 1);
+  });
+
+  it("fetches the original when there is no picture at all", async () => {
+    assert.equal(await picked({ document: { size: { toString: () => "100" }, thumbs: [] } }), undefined);
+  });
+});
+
 describe("media teleproto refuses to download", () => {
   it("keeps the coded MEDIA_UNAVAILABLE error GramJS-era callers handle", async () => {
     const svc = new TelegramService(1, "hash");

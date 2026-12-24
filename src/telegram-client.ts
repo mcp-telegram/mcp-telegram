@@ -872,10 +872,17 @@ const JOIN_NEEDS_MINI_APP =
   "Joining must be confirmed in a bot mini app; open the link or chat in a Telegram app to finish";
 
 /** Photo/document size entry as teleproto's getThumb sees it (client/methods/downloads.js). */
-type ThumbLike = { className?: string; size?: number; sizes?: number[]; bytes?: { length: number } };
+type ThumbLike = {
+  className?: string;
+  size?: number;
+  sizes?: number[];
+  bytes?: { length: number };
+  w?: number;
+  h?: number;
+};
 
 /** teleproto's getThumb ordering: ascending by byte size, PhotoPathSize outlines dropped. */
-function pickThumb(list: ThumbLike[] | undefined, index: number | undefined): ThumbLike | undefined {
+function sortThumbs(list: ThumbLike[] | undefined): ThumbLike[] {
   const key = (t: ThumbLike): number => {
     switch (t.className) {
       case "PhotoStrippedSize":
@@ -890,8 +897,28 @@ function pickThumb(list: ThumbLike[] | undefined, index: number | undefined): Th
         return 0;
     }
   };
-  const sorted = [...(list ?? [])].sort((a, b) => key(a) - key(b)).filter((t) => t.className !== "PhotoPathSize");
+  return [...(list ?? [])].sort((a, b) => key(a) - key(b)).filter((t) => t.className !== "PhotoPathSize");
+}
+
+function pickThumb(list: ThumbLike[] | undefined, index: number | undefined): ThumbLike | undefined {
+  const sorted = sortThumbs(list);
   return index === undefined ? sorted.at(-1) : sorted[index];
+}
+
+/** The longer side from which a preview shows what is on the picture. */
+const PREVIEW_SIDE = 300;
+
+/**
+ * Index of the smallest picture worth looking at. The smallest of all is Telegram's blurred 40-pixel
+ * placeholder, used only when there is nothing else; without big enough pictures, the largest.
+ */
+function previewIndex(list: ThumbLike[] | undefined): number {
+  // Not an empty size nor an animated one; the placeholder is a picture without dimensions.
+  const isPicture = (t: ThumbLike) => /^Photo(?:Size|SizeProgressive|CachedSize|StrippedSize)$/.test(t.className ?? "");
+  const side = (t: ThumbLike) => (isPicture(t) ? Math.max(t.w ?? 0, t.h ?? 0) : -1);
+  const pictures = sortThumbs(list).map((t, index) => ({ index, side: side(t) }));
+  const enough = pictures.find((p) => p.side >= PREVIEW_SIDE);
+  return (enough ?? pictures.reduce((a, b) => (b.side > a.side ? b : a), { index: 0, side: -1 })).index;
 }
 
 /** Inline sizes carry their bytes in the message; teleproto serves them without a network download. */
@@ -2120,7 +2147,8 @@ export class TelegramService {
    * Download a message's media into memory.
    *
    * When `options.thumb` is given, GramJS fetches that thumbnail size instead of
-   * the full file (`0` = smallest, larger indexes = bigger previews). This keeps
+   * the full file (`0` = smallest, larger indexes = bigger previews, `"preview"` = the smallest
+   * one on which the picture can be made out, about 320 pixels). This keeps
    * payloads tiny — useful for callers that inline the bytes and pay per byte
    * (e.g. base64 in an LLM context). If the message has no thumbnail at that
    * index, GramJS returns an empty/`undefined` buffer; we transparently fall
@@ -2137,7 +2165,7 @@ export class TelegramService {
   async downloadMediaAsBuffer(
     chatId: string,
     messageId: number,
-    options?: { thumb?: number; maxBytes?: number; signal?: AbortSignal },
+    options?: { thumb?: number | "preview"; maxBytes?: number; signal?: AbortSignal },
   ): Promise<{ buffer: Buffer; mimeType: string; isThumb: boolean; fileName?: string }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const maxBytes = options?.maxBytes;
@@ -2221,7 +2249,8 @@ export class TelegramService {
     // picks itself. Mirror that pick and bound it BEFORE the call. A missing or empty document
     // thumbnail makes teleproto fetch the ORIGINAL (sized doc.size) under a thumb request, so such
     // a request goes straight to the full path and its size check.
-    const thumb = options?.thumb;
+    const sizes = document ? document.thumbs : [...(photo?.sizes ?? []), ...(photo?.videoSizes ?? [])];
+    const thumb = options?.thumb === "preview" ? previewIndex(sizes) : options?.thumb;
     let thumbAvailable = false;
     if (thumb !== undefined && Number.isInteger(thumb) && thumb >= 0) {
       if (document) {
@@ -2267,7 +2296,7 @@ export class TelegramService {
   async downloadMediaBounded(
     chatId: string,
     messageId: number,
-    options: { maxBytes: number; thumb?: number; signal?: AbortSignal },
+    options: { maxBytes: number; thumb?: number | "preview"; signal?: AbortSignal },
   ): Promise<{ buffer: Buffer; mimeType: string; isThumb: boolean; fileName?: string }> {
     return this.downloadMediaAsBuffer(chatId, messageId, options);
   }

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.56.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.55.1...v1.56.0) (2026-12-24)
+
+
+### Added
+
+* a media preview on which the picture can be made out ([#194](https://github.com/mcp-telegram/mcp-telegram/issues/194)) ([db7bfdb](https://github.com/mcp-telegram/mcp-telegram/commit/db7bfdb62dc9a6b483274b8a841621d2d72c5417))
+
 ## [1.55.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.55.0...v1.55.1) (2026-12-24)
 
 

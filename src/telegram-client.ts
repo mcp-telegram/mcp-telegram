@@ -4560,13 +4560,17 @@ export class TelegramService {
     options?: { multipleChoice?: boolean; quiz?: boolean; correctAnswer?: number },
   ): Promise<number> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    if (options?.quiz) {
+      const { correctAnswer } = options;
+      if (correctAnswer == null || !Number.isInteger(correctAnswer) || !(correctAnswer in answers)) {
+        throw new Error(`A quiz needs correctAnswer: the 0-based index of an option, 0 to ${answers.length - 1}`);
+      }
+    }
     const peer = await this.client.getInputEntity(await this.numericSafe(chatId));
+    // InputPollAnswer, as the official clients send it: with PollAnswer and option bytes of our own
+    // Telegram rejects every quiz with QUIZ_CORRECT_ANSWER_INVALID.
     const pollAnswers = answers.map(
-      (text, i) =>
-        new Api.PollAnswer({
-          text: new Api.TextWithEntities({ text, entities: [] }),
-          option: Buffer.from([i]),
-        }),
+      (text) => new Api.InputPollAnswer({ text: new Api.TextWithEntities({ text, entities: [] }) }),
     );
     const poll = new Api.Poll({
       id: bigInt(Date.now()),

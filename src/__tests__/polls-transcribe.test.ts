@@ -91,6 +91,59 @@ function makeResults(
 
 // ─── summarizePoll ────────────────────────────────────────────────────────────
 
+describe("createPoll", () => {
+  function setup() {
+    const invocations: unknown[] = [];
+    const service = makeService(
+      invocations,
+      () =>
+        new Api.Updates({
+          updates: [new Api.UpdateMessageID({ id: 77, randomId: bigInt(1) })],
+          users: [],
+          chats: [],
+          date: 0,
+          seq: 0,
+        }),
+    );
+    const { client } = service as unknown as { client: Record<string, unknown> };
+    client.getInputEntity = async () => new Api.InputPeerSelf();
+    return { service, invocations };
+  }
+
+  it("sends a quiz the way the official clients do", async () => {
+    const { service, invocations } = setup();
+    assert.equal(await service.createPoll("me", "2 + 2?", ["3", "4"], { quiz: true, correctAnswer: 1 }), 77);
+
+    const media = (invocations[0] as Api.messages.SendMedia).media as Api.InputMediaPoll;
+    assert.equal(media.poll.quiz, true);
+    assert.deepEqual(media.correctAnswers, [1]);
+    // Telegram answers QUIZ_CORRECT_ANSWER_INVALID to PollAnswer, whatever the index.
+    assert.ok(media.poll.answers.every((a) => a instanceof Api.InputPollAnswer));
+    // The request survives a round trip through the wire format.
+    const sent = new BinaryReader(media.getBytes()).tgReadObject() as Api.InputMediaPoll;
+    assert.deepEqual(sent.correctAnswers, [1]);
+    assert.deepEqual(
+      sent.poll.answers.map((a) => (a.text as Api.TextWithEntities).text),
+      ["3", "4"],
+    );
+  });
+
+  it("leaves the correct answer out of an ordinary poll", async () => {
+    const { service, invocations } = setup();
+    await service.createPoll("me", "Tea?", ["Yes", "No"], { correctAnswer: 0 });
+    const media = (invocations[0] as Api.messages.SendMedia).media as Api.InputMediaPoll;
+    assert.equal(media.correctAnswers, undefined);
+  });
+
+  it("refuses a quiz without a valid correct answer before asking Telegram", async () => {
+    const { service, invocations } = setup();
+    for (const correctAnswer of [undefined, -1, 2, 0.5]) {
+      await assert.rejects(service.createPoll("me", "Q", ["a", "b"], { quiz: true, correctAnswer }), /0 to 1/);
+    }
+    assert.equal(invocations.length, 0);
+  });
+});
+
 describe("summarizePoll", () => {
   it("returns basic poll summary with percentages", () => {
     const poll = makePoll({ question: "Favourite?", answers: ["A", "B", "C"] });

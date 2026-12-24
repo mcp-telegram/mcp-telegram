@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.54.2](https://github.com/mcp-telegram/mcp-telegram/compare/v1.54.1...v1.54.2) (2026-12-24)
+
+
+### Fixed
+
+* **polls:** quizzes can be created again ([#189](https://github.com/mcp-telegram/mcp-telegram/issues/189)) ([c8d0d6d](https://github.com/mcp-telegram/mcp-telegram/commit/c8d0d6da79dfa5759211a92278eb285a67deb155))
+* **tools:** tool descriptions match what the tools do ([#187](https://github.com/mcp-telegram/mcp-telegram/issues/187)) ([af01a9a](https://github.com/mcp-telegram/mcp-telegram/commit/af01a9a08d72925fdffb60558183ffe9f18e61a4))
+
 ## [1.54.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.54.0...v1.54.1) (2026-12-23)
 
 

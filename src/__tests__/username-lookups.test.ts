@@ -54,6 +54,8 @@ describe("username lookups", () => {
   let lookupOptions: unknown[];
   let floodSeconds: number;
   let historyError: Error | undefined;
+  /** What else Telegram sends right behind its answer about a username. */
+  let behindLookup: (() => unknown) | undefined;
   let outcomes: UsernameLookupOutcome[];
   let service: TelegramService;
   let clients: TelegramClient[];
@@ -82,6 +84,7 @@ describe("username lookups", () => {
     lookupOptions = [];
     floodSeconds = 0;
     historyError = undefined;
+    behindLookup = undefined;
     outcomes = [];
     clients = [];
     const answer = async (request: unknown, options: unknown) => {
@@ -127,6 +130,9 @@ describe("username lookups", () => {
       async function (this: TelegramClient, request: unknown, _dc: unknown, options: unknown) {
         const result = await answer(request, options);
         await this.session.processEntities(result);
+        // The session learns of both before whoever asked gets the first one.
+        const next = request instanceof Api.contacts.ResolveUsername && behindLookup?.();
+        if (next) await this.session.processEntities(next);
         return result;
       },
     );
@@ -235,17 +241,79 @@ describe("username lookups", () => {
       assert.equal(lookups.length, 1);
     });
 
-    it("an extra username works, an inactive one does not", async () => {
+    it("an extra username is asked for before sending, an inactive one does not work", async () => {
       const usernames = [
         new Api.Username({ username: "Extra", active: true }),
         new Api.Username({ username: "former", active: false }),
       ];
-      ownChats = [channel(1, undefined, { usernames })];
+      ownChats = [channel(4, undefined, { usernames })];
       for await (const _ of (inner().client as TelegramClient).iterDialogs({}));
+      await service.getMessages("@extra", 5);
+      assert.deepEqual([historyOf, lookups], [["4"], []]);
+      // It has moved since, and nothing has said so.
+      owners.set("extra", channel(2, undefined, { usernames }));
       await service.sendMessage("@extra", "1");
-      assert.equal(lookups.length, 0);
-      await assert.rejects(service.sendMessage("@former", "2"), /former/);
-      assert.deepEqual(sentTo, ["1"]);
+      assert.equal(lookups.length, 1);
+      // Once asked for, it stays good while Telegram shows it there.
+      mock.timers.tick(HOUR - 1);
+      await show(channel(2, undefined, { usernames }));
+      mock.timers.tick(HOUR - 1);
+      await service.sendMessage("@extra", "2");
+      assert.equal(lookups.length, 1);
+      await assert.rejects(service.sendMessage("@former", "3"), /former/);
+      assert.deepEqual(sentTo, ["2", "2"]);
+    });
+
+    describe("an answer about a username that the next one contradicts", () => {
+      const chats = (...entities: unknown[]) => ({ chats: entities, users: [] });
+      const once = (next: () => unknown) => () => {
+        behindLookup = undefined;
+        owners.set("news", channel(2, "news"));
+        return next();
+      };
+      const contradictions: [string, () => unknown][] = [
+        ["the chat has another username", () => chats(channel(1, "archive"))],
+        ["another chat has the username", () => chats(channel(2, "news", { min: true }))],
+        [
+          "the chat is closed",
+          () => chats(new Api.ChannelForbidden({ id: bigInt(1), accessHash: bigInt(7), title: "Channel 1" })),
+        ],
+      ];
+      for (const [what, next] of contradictions) {
+        for (const ref of ["@news", "news"]) {
+          it(`${what}: "${ref}" is not sent to until asked for again`, async () => {
+            behindLookup = once(next);
+            await assert.rejects(service.sendMessage(ref, "1"), /changing hands/);
+            await service.sendMessage(ref, "2");
+            assert.deepEqual(sentTo, ["2"]);
+            assert.equal(lookups.length, 2);
+          });
+        }
+      }
+
+      it("is not remembered for reading either", async () => {
+        behindLookup = once(contradictions[0][1]);
+        await assert.rejects(service.getMessages("@news", 5), /changing hands/);
+        reconnect();
+        await service.getMessages("@news", 5);
+        assert.deepEqual(historyOf, ["2"]);
+      });
+
+      it("a chat shown again with the username, in part, or never listing it is no contradiction", async () => {
+        for (const [name, answer, next] of [
+          ["again", channel(1, "again"), channel(1, "again")],
+          ["part", channel(1, "part"), channel(1, undefined, { min: true })],
+          ["unlisted", channel(1), channel(1)],
+          ["other", channel(1, "other"), channel(3, "archive")],
+        ] as const) {
+          owners.set(name, answer);
+          behindLookup = () => chats(next);
+          lookups = [];
+          await service.sendMessage(`@${name}`, "1");
+          assert.deepEqual(lookups, [name]);
+        }
+        assert.deepEqual(sentTo, ["1", "1", "1", "1"]);
+      });
     });
 
     it("a username that no longer exists is forgotten, not used until its hour is over", async () => {
@@ -514,13 +582,43 @@ describe("username lookups", () => {
       assert.deepEqual([seen?.owners.has("news"), seen?.owners.has("early")], [true, false]);
     });
 
+    it("keeps nothing by chat beyond the names it keeps", async () => {
+      const { seenUsernames, client } = service as unknown as {
+        seenUsernames: WeakMap<
+          object,
+          { owners: Map<string, { id: string }>; names: Map<string, Set<string>>; requests: Set<unknown> }
+        >;
+        client: TelegramClient;
+      };
+      const seen = seenUsernames.get(client);
+      assert.ok(seen);
+      const active = (username: string) => [new Api.Username({ username, active: true })];
+      for (let id = 1; id <= 50; id++) {
+        // Told without a way to write there, and a name that moves from one chat to the next.
+        const update = new Api.UpdateUserName({
+          userId: bigInt(id),
+          firstName: "A",
+          lastName: "",
+          usernames: active(`person${id}`),
+        });
+        await client.session.processEntities(new Api.UpdateShort({ update, date: 0 }));
+        await show(channel(id, "news", { usernames: active(`extra${id}`) }));
+      }
+      await assert.rejects(service.sendMessage("@nobody", "1"));
+      const byChat = [...seen.names].flatMap(([id, names]) => [...names].map((name) => `${name} ${id}`));
+      const byName = [...seen.owners].map(([name, { id }]) => `${name} ${id}`);
+      assert.deepEqual(byChat.sort(), byName.sort());
+      assert.equal(byName.length, 51);
+      assert.equal(seen.requests.size, 0);
+    });
+
     it("a deleted user loses all usernames", async () => {
       const usernames = [new Api.Username({ username: "news", active: true })];
       const ann = new Api.User({ id: bigInt(9), accessHash: bigInt(63), firstName: "Ann", usernames });
       await show(ann);
       await (inner().client as TelegramClient).session.processEntities([new Api.UserEmpty({ id: bigInt(9) })]);
-      await service.sendMessage("@news", "1");
       await service.getMessages("@news", 5);
+      await service.sendMessage("@news", "1");
       assert.deepEqual([sentTo, historyOf], [["1"], ["1"]]);
     });
 

@@ -1,7 +1,7 @@
 import { Api } from "teleproto/tl/index.js";
 import { getInputPeer, getPeerId } from "teleproto/Utils.js";
 import { extractFloodWaitSeconds } from "./rate-limiter.js";
-import { isNamed, type Named, type SeenUsernames, usernamesIn, usernamesOf } from "./seen-usernames.js";
+import { CHANGING_HANDS, isNamed, type Named, type SeenUsernames, usernamesIn, usernamesOf } from "./seen-usernames.js";
 
 /**
  * How an @username was found:
@@ -110,8 +110,9 @@ export class UsernameLookups {
       if (request instanceof Api.contacts.ResolveUsername) {
         const ask = () => invoke(request, dc, { floodSleepThreshold: FLOOD_SLEEP_SECONDS, ...options });
         try {
-          const answer = await this.lookUp(request.username.toLowerCase(), ask, isCurrent);
-          seen.resolved(request.username, answer);
+          const answer = await this.lookUp(request.username, ask, isCurrent, seen);
+          // Cancelled after Telegram answered: teleproto no longer watches for that.
+          (options as { abortSignal?: AbortSignal } | undefined)?.abortSignal?.throwIfAborted();
           return answer;
         } catch (e) {
           if (NO_SUCH_USERNAME_RE.test(errorText(e))) seen.forget(request.username);
@@ -131,17 +132,29 @@ export class UsernameLookups {
     };
   }
 
-  private async lookUp(name: string, ask: () => Promise<unknown>, isCurrent: () => boolean): Promise<unknown> {
+  private async lookUp(
+    username: string,
+    ask: () => Promise<unknown>,
+    isCurrent: () => boolean,
+    seen: SeenUsernames,
+  ): Promise<unknown> {
+    const name = username.toLowerCase();
     if (!isCurrent() || !this.paused) {
       try {
-        const answer = await ask();
+        const answer = await seen.ask(name, async () => {
+          const found = await ask();
+          // Whoever was remembered is out at once; the new owner is kept when the answer is checked.
+          if (isCurrent() && found instanceof Api.contacts.ResolvedPeer) this.forgetOther(name, getPeerId(found.peer));
+          return found;
+        });
         if (isCurrent()) this.remember(name, answer);
         this.report("telegram");
         return answer;
       } catch (e) {
         const seconds = extractFloodWaitSeconds(e, errorText(e));
         if (seconds === null || !isCurrent()) {
-          if (isCurrent() && NO_SUCH_USERNAME_RE.test(errorText(e))) this.known.delete(name);
+          const gone = NO_SUCH_USERNAME_RE.test(errorText(e)) || errorText(e) === CHANGING_HANDS;
+          if (isCurrent() && gone) this.known.delete(name);
           this.report("telegram");
           throw e;
         }
@@ -187,7 +200,8 @@ export class UsernameLookups {
   forgetMoved(answer: unknown): void {
     if (this.known.size === 0) return;
     const namesById = new Map<string, string[]>();
-    for (const { id, names, partial } of usernamesIn(answer)) {
+    for (const { id, names, partial, inside } of usernamesIn(answer)) {
+      if (inside) continue;
       if (!partial) namesById.set(id, names);
       for (const name of names) if ((this.known.get(name)?.id ?? id) !== id) this.known.delete(name);
     }
@@ -195,6 +209,10 @@ export class UsernameLookups {
     for (const [name, { id }] of this.known) {
       if (namesById.get(id)?.includes(name) === false) this.known.delete(name);
     }
+  }
+
+  private forgetOther(name: string, id: string): void {
+    if (this.known.get(name)?.id !== id) this.known.delete(name);
   }
 
   private forgetChat(id: string): void {

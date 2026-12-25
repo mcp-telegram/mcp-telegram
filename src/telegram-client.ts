@@ -3201,6 +3201,13 @@ export class TelegramService {
     const cached = this.entityCache.get(chatId);
     if (cached && this.isStillAt(client, chatId, cached)) return cached;
 
+    // An address is nothing else: a chat titled "@name" may belong to anyone.
+    // Nor does what was a username turn into the title of some other chat.
+    const assertMayBeTitle = () => {
+      const wasUsername = this.foundBy.get(chatId) === "username" || this.seenUsernames.get(client)?.hasMoved(chatId);
+      if (isAddress(chatId) || wasUsername) throw cannotFindChatError(chatId);
+    };
+
     // First try direct resolve (username, phone)
     try {
       // teleproto looks a name up every time; Telegram may have just shown whose it is.
@@ -3221,20 +3228,20 @@ export class TelegramService {
       entity ??= await client.getEntity(chatId);
       this.assertSameClient(client);
       this.entityCache.set(chatId, entity);
-      this.foundBy.set(chatId, "username");
+      if (!isAddress(chatId)) this.foundBy.set(chatId, "username");
       return entity;
     } catch (e) {
       if (e instanceof ChatLookupError) throw e;
       // A flood wait or a network failure does not say that there is no such username.
       if (!isUnknownPeerError(e)) throw e;
-      // An address is nothing else: a chat titled "@name" may belong to anyone.
-      // Nor does what was a username turn into the title of some other chat.
-      if (isAddress(chatId) || this.foundBy.get(chatId) === "username") throw cannotFindChatError(chatId);
+      assertMayBeTitle();
       // Fall through to dialog search
     }
 
     const dialogs = await client.getDialogs({ limit: DIALOG_PAGE });
     this.assertSameClient(client);
+    // Another call may have found the username meanwhile.
+    assertMayBeTitle();
 
     // Search dialogs by display name
     const query = chatId.toLowerCase();
@@ -3245,6 +3252,12 @@ export class TelegramService {
     if (named.length === 1 && named[0].entity) {
       this.entityCache.set(chatId, named[0].entity);
       this.foundBy.set(chatId, "title");
+      // Unless another call that is still asking finds that it is a username.
+      this.seenUsernames.get(client)?.ifFound(chatId, () => {
+        if (this.client !== client || this.foundBy.get(chatId) !== "title") return;
+        this.entityCache.delete(chatId);
+        this.foundBy.delete(chatId);
+      });
       return named[0].entity;
     }
     if (named.length > 1) {
@@ -3296,15 +3309,17 @@ export class TelegramService {
     // A name without "@" may be meant as a title: that is for resolveChat to tell, once.
     const kind = isAddress(chatId) ? "username" : this.foundBy.get(chatId);
     if (kind === "title") return this.resolvePeer(ref);
+    const seen = this.seenUsernames.get(client);
     let known: Api.TypeInputPeer | ChatEntity | undefined = this.usernames.recall(name);
-    if (!known && kind === "username") known = this.seenUsernames.get(client)?.last(name);
-    if (!known && this.usernames.paused) {
+    if (!known && kind === "username") known = seen?.last(name);
+    // The list may be older than the news that the username has left.
+    if (!known && this.usernames.paused && !seen?.isAsking(chatId) && !seen?.hasMoved(chatId)) {
       const { entities } = await this.deeperDialogEntities(client);
       this.assertSameClient(client);
       known = this.usernames.findOwn(name, entities);
     }
     if (known) {
-      this.foundBy.set(chatId, "username");
+      if (!isAddress(chatId)) this.foundBy.set(chatId, "username");
       return known;
     }
     return this.resolvePeer(ref);

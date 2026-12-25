@@ -7,6 +7,7 @@ import bigInt from "big-integer";
 import { CustomFile } from "teleproto/client/uploads.js";
 import { Api } from "teleproto/tl/index.js";
 import { getAttributes } from "teleproto/Utils.js";
+import { safeMarkdownParser } from "../markdown.js";
 import { TelegramService } from "../telegram-client.js";
 import {
   buildReplyTo,
@@ -479,7 +480,7 @@ describe("TelegramService.sendVoice", () => {
     assert.strictEqual(opts.caption, "hi");
     assert.strictEqual(opts.replyTo, 7);
     assert.strictEqual(opts.topMsgId, 42);
-    assert.strictEqual(opts.parseMode, "md");
+    assert.strictEqual(opts.parseMode, safeMarkdownParser);
     // Duration is auto-detected by GramJS — we must not override it client-side
     assert.strictEqual(opts.attributes, undefined);
   });

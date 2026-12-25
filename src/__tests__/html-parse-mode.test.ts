@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
 import { Api } from "teleproto/tl/index.js";
+import { safeMarkdownParser } from "../markdown.js";
 import { TelegramService } from "../telegram-client.js";
 import { safeHtmlParser, toParseMode } from "../telegram-helpers.js";
 
@@ -237,7 +238,7 @@ describe("safeHtmlParser keeps comparison signs as text", () => {
 
   it("maps our parse modes", () => {
     assert.strictEqual(toParseMode("html"), safeHtmlParser);
-    assert.strictEqual(toParseMode("md"), "md");
+    assert.strictEqual(toParseMode("md"), safeMarkdownParser);
     assert.strictEqual(toParseMode(undefined), undefined);
   });
 });

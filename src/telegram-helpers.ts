@@ -3,6 +3,7 @@ import bigInt from "big-integer";
 import { HTMLParser } from "teleproto/extensions/html.js";
 import { Api } from "teleproto/tl/index.js";
 import { getPeerId } from "teleproto/Utils.js";
+import { safeMarkdownParser } from "./markdown.js";
 import { describeContent, type MessageMediaInfo } from "./message-media.js";
 import { type InstantViewSummary, summarizeInstantView } from "./webpage-preview.js";
 
@@ -1978,9 +1979,11 @@ export const safeHtmlParser = {
 };
 
 /** Our `parseMode` option mapped to what teleproto takes; `undefined` keeps text unparsed. */
-export function toParseMode(mode: "md" | "html" | undefined): "md" | typeof safeHtmlParser | undefined {
+export function toParseMode(
+  mode: "md" | "html" | undefined,
+): typeof safeMarkdownParser | typeof safeHtmlParser | undefined {
   if (mode === "html") return safeHtmlParser;
-  return mode === "md" ? "md" : undefined;
+  return mode === "md" ? safeMarkdownParser : undefined;
 }
 
 /**

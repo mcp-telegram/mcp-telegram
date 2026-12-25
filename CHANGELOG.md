@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.56.4](https://github.com/mcp-telegram/mcp-telegram/compare/v1.56.3...v1.56.4) (2026-12-25)
+
+
+### Fixed
+
+* a late answer from Telegram does not give a username back to its former owner ([#202](https://github.com/mcp-telegram/mcp-telegram/issues/202)) ([5663c8d](https://github.com/mcp-telegram/mcp-telegram/commit/5663c8de4127f877915dc671f81210f9600d33df))
+
 ## [1.56.3](https://github.com/mcp-telegram/mcp-telegram/compare/v1.56.2...v1.56.3) (2026-12-25)
 
 

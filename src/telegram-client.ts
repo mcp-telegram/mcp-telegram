@@ -3313,10 +3313,10 @@ export class TelegramService {
     let known: Api.TypeInputPeer | ChatEntity | undefined = this.usernames.recall(name);
     if (!known && kind === "username") known = seen?.last(name);
     // The list may be older than the news that the username has left.
-    if (!known && this.usernames.paused && !seen?.isAsking(chatId) && !seen?.hasMoved(chatId)) {
+    if (!known && this.usernames.paused && !seen?.inDoubt(chatId)) {
       const { entities } = await this.deeperDialogEntities(client);
       this.assertSameClient(client);
-      known = this.usernames.findOwn(name, entities);
+      if (!seen?.inDoubt(chatId)) known = this.usernames.findOwn(name, entities);
     }
     if (known) {
       if (!isAddress(chatId)) this.foundBy.set(chatId, "username");

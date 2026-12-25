@@ -109,7 +109,11 @@ describe("username answers that come together with others", () => {
     await client.destroy();
   });
 
-  type Seen = { owners: Map<string, unknown>; requests: Set<{ off: Set<string> }> };
+  type Seen = {
+    owners: Map<string, unknown>;
+    requests: Set<{ off: Set<string> }>;
+    ask(name: string, send: () => Promise<unknown>): Promise<unknown>;
+  };
   const seen = () => (service as unknown as { seenUsernames: WeakMap<object, Seen> }).seenUsernames.get(client) as Seen;
   const refused = (call: Promise<unknown>) => assert.rejects(call, { message: CHANGING_HANDS });
   const was = () => resolved(1, user(1, "newshub"));
@@ -595,6 +599,84 @@ describe("username answers that come together with others", () => {
     assert.equal(asked.length, 1);
   });
 
+  it("a late list with the former owner does not take the username back", async () => {
+    owner = resolved(2, user(2, "newshub"));
+    await service.sendMessage("@newshub", "1");
+    // It had been put together before the username moved. The second page comes later still.
+    learns(contacts(user(4, "somebody"), user(1, "newshub")));
+    learns(contacts(user(1, "newshub")));
+    await service.sendMessage("@newshub", "2");
+    await service.getMessages("@newshub", 5);
+    assert.deepEqual([sent, read, asked.length], [["2", "2"], ["2"], 2]);
+    // Once Telegram has told whose it is, chats shown with it count again.
+    learns(contacts(user(2, "newshub")));
+    await service.sendMessage("@newshub", "3");
+    assert.equal(asked.length, 2);
+  });
+
+  it("after a refusal a late chat with the username is not written to without asking", async () => {
+    script = [
+      (p) => {
+        // Told in part, so there is no owner yet to compare the answer with.
+        learns(contacts(user(1, "newshub", { min: true })));
+        p.resolve(owner);
+      },
+    ];
+    await refused(service.sendMessage("@newshub", "1"));
+    learns(contacts(user(1, "newshub")));
+    await service.sendMessage("@newshub", "2");
+    await service.getMessages("@newshub", 5);
+    assert.deepEqual([sent, read, asked.length], [["2"], ["2"], 2]);
+  });
+
+  it("the number of usernames is limited even if Telegram was asked about all of them", async () => {
+    const { ask } = seen();
+    for (let id = 1; id <= 5001; id++) {
+      const answer = resolved(id, user(id, `chat${id}`));
+      await ask.call(seen(), `chat${id}`, async () => answer);
+    }
+    assert.deepEqual([seen().owners.size, seen().owners.has("chat1")], [5000, false]);
+  });
+
+  it("a chat that has lost the username does not get it back from a late list", async () => {
+    await service.sendMessage("@newshub", "1");
+    learns(contacts(user(2, "archive")));
+    learns(contacts(user(2, "newshub")));
+    owner = resolved(3, user(3, "newshub"));
+    await service.sendMessage("@newshub", "2");
+    assert.deepEqual([sent, asked.length], [["2", "3"], 2]);
+  });
+
+  it("a username that has been asked for is not pushed out by the ones seen in passing", async () => {
+    await service.sendMessage("@newshub", "1");
+    learns(contacts(...Array.from({ length: 6000 }, (_, i) => user(10 + i, `chat${i}`))));
+    assert.equal(seen().owners.size, 5000);
+    learns(contacts(user(1, "newshub")));
+    await service.sendMessage("@newshub", "2");
+    assert.deepEqual([sent, asked.length], [["2", "2"], 2]);
+  });
+
+  it("a username that is the main one of one chat and an extra one of another is asked for", async () => {
+    learns(contacts(user(1, "newshub")));
+    learns(contacts(user(2, "primary2", { usernames: active("newshub") })));
+    await service.sendMessage("@newshub", "1");
+    assert.deepEqual([sent, asked.length], [["2"], 1]);
+  });
+
+  it("an extra username seen in passing is asked for before the first reading too", async () => {
+    for (const card of [
+      user(1, undefined, { usernames: active("primaryname", "newshub") }),
+      user(1, "primaryname", { usernames: active("newshub") }),
+    ]) {
+      [read, asked] = [[], []];
+      inner().usernames.known.clear();
+      learns(contacts(user(2)));
+      learns(contacts(card));
+      await service.getMessages("@newshub", 5);
+      assert.deepEqual([read, asked.length], [["2"], 1]);
+    }
+  });
+
   it("an extra username that used to be the main one is asked for", async () => {
     learns(contacts(user(1, "newshub")));
     learns(contacts(user(1, undefined, { usernames: active("primaryname", "newshub") })));
@@ -700,11 +782,34 @@ describe("username answers that come together with others", () => {
       p.reject(
         RPCMessageToError(new Api.RpcError({ errorCode: 420, errorMessage: "FLOOD_WAIT_120" }), p.request as never),
       );
-    // Without doubt it is, as before.
+    // Without doubt it is, as before, but not by an extra username: nobody has been asked about that.
     script = [pause];
     await assert.rejects(client.getEntity("@another"), /paused/);
     await service.getMessages("@newshub", 5);
     assert.deepEqual(read, ["1"]);
+    internals.deeperDialogEntities = async () => ({
+      entities: [user(1, "primary1", { usernames: active("extra") })],
+    });
+    await assert.rejects(service.getMessages("@extra", 5), /paused/);
+    // Nor if the news about it comes while the list is being read.
+    internals.deeperDialogEntities = async () => {
+      learns(contacts(user(3, "fresh")));
+      learns(contacts(user(2, "fresh")));
+      return { entities: [user(3, "fresh")] };
+    };
+    await assert.rejects(service.getMessages("@fresh", 5), /paused/);
+    // Nor after the username was seen leaving that chat.
+    learns(contacts(user(5, "leaving")));
+    learns(contacts(user(5, "stayed"), user(6, "primary6", { usernames: active("leaving") })));
+    internals.deeperDialogEntities = async () => ({ entities: [user(5, "leaving")] });
+    await assert.rejects(service.getMessages("@leaving", 5), /paused/);
+    // Even if it had become an extra one there first.
+    learns(contacts(user(7, "extra7")));
+    learns(contacts(user(7, "primary7", { usernames: active("extra7") })));
+    learns(contacts(user(7, "primary7"), user(8, "primary8", { usernames: active("extra7") })));
+    internals.deeperDialogEntities = async () => ({ entities: [user(7, "extra7")] });
+    await assert.rejects(service.getMessages("@extra7", 5), /paused/);
+    internals.deeperDialogEntities = async () => ({ entities: [user(1, "newshub")] });
 
     (inner().usernames as unknown as { pausedUntil: number }).pausedUntil = 0;
     read = [];

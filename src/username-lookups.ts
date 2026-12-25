@@ -1,7 +1,7 @@
 import { Api } from "teleproto/tl/index.js";
 import { getInputPeer, getPeerId } from "teleproto/Utils.js";
 import { extractFloodWaitSeconds } from "./rate-limiter.js";
-import { CHANGING_HANDS, isNamed, type Named, type SeenUsernames, usernamesIn, usernamesOf } from "./seen-usernames.js";
+import { CHANGING_HANDS, isNamed, type Named, type SeenUsernames, usernamesIn } from "./seen-usernames.js";
 
 /**
  * How an @username was found:
@@ -93,9 +93,12 @@ export class UsernameLookups {
     return found.peer;
   }
 
-  /** The account's own chat with this username. For reading only, like `recall`: the list may be minutes old. */
+  /**
+   * The account's own chat with this main username; an extra one has to be asked for. For reading
+   * only, like `recall`: the list may be minutes old.
+   */
   findOwn(name: string, chats: unknown[]): Named | undefined {
-    const own = chats.find((x): x is Named => isNamed(x) && usernamesOf(x).includes(name));
+    const own = chats.find((x): x is Named => isNamed(x) && x.username?.toLowerCase() === name);
     if (own) this.report("chats");
     return own;
   }

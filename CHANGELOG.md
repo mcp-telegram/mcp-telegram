@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.56.5](https://github.com/mcp-telegram/mcp-telegram/compare/v1.56.4...v1.56.5) (2026-12-25)
+
+
+### Fixed
+
+* links and code blocks work with parseMode md ([#204](https://github.com/mcp-telegram/mcp-telegram/issues/204)) ([2467ec1](https://github.com/mcp-telegram/mcp-telegram/commit/2467ec1ed3f7645fd08338805305c8973ef1046c))
+
 ## [1.56.4](https://github.com/mcp-telegram/mcp-telegram/compare/v1.56.3...v1.56.4) (2026-12-25)
 
 

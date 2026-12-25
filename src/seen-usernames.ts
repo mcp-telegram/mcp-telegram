@@ -11,7 +11,7 @@ const activeNames = (usernames: Api.TypeUsername[] | undefined, active = true): 
   (usernames ?? []).flatMap((u) => (Boolean(u.active) === active ? [u.username.toLowerCase()] : []));
 
 /** The usernames an entity can be found by now. */
-export function usernamesOf(entity: Named): string[] {
+function usernamesOf(entity: Named): string[] {
   return [...(entity.username ? [entity.username.toLowerCase()] : []), ...activeNames(entity.usernames)];
 }
 
@@ -79,8 +79,6 @@ type Owner = {
   id: string;
   peer: Api.TypeInputPeer;
   at: number;
-  /** It is the chat's main username, the only one teleproto takes from a chat it was not asked about. */
-  main: boolean;
   /** Telegram was asked about this username and named this chat. */
   asked: boolean;
 };
@@ -122,6 +120,11 @@ export class SeenUsernames {
   /** The same the other way round: the names in `owners` by chat. */
   private names = new Map<string, Set<string>>();
   private requests = new Set<UsernameRequest>();
+  /**
+   * Usernames shown on two chats, or on a chat and then without it: which of the answers is older
+   * is not known until Telegram is asked.
+   */
+  private disputed = new Set<string>();
   /** Usernames that left their chat while being asked for. */
   private moved = new Set<string>();
 
@@ -148,7 +151,7 @@ export class SeenUsernames {
   /** The chat with this username, if Telegram has shown it recently enough to write there. */
   fresh(name: string): Api.TypeInputPeer | undefined {
     const owner = this.settled(name);
-    return owner && (owner.main || owner.asked) && Date.now() - owner.at < FRESH_MS ? owner.peer : undefined;
+    return owner && Date.now() - owner.at < FRESH_MS ? owner.peer : undefined;
   }
 
   /** The chat last seen with this username, however long ago. For reading only. */
@@ -189,13 +192,15 @@ export class SeenUsernames {
       await new Promise((resolve) => setImmediate(resolve));
       if (this.contradicted(request, answer, id)) {
         // The answer may have been learned after what contradicts it.
-        this.drop(name);
         this.moved.add(name);
+        this.dispute(name);
         throw new Error(CHANGING_HANDS);
       }
       const entity = [...answer.users, ...answer.chats].find((x): x is Named => isNamed(x) && getPeerId(x) === id);
-      if (entity && !entity.min && entity.accessHash) this.setOwner(name, id, entity, true);
-      else if (this.owners.get(name)?.id !== id) this.drop(name);
+      if (entity && !entity.min && entity.accessHash) {
+        this.disputed.delete(name);
+        this.setOwner(name, id, entity, true);
+      } else if (this.owners.get(name)?.id !== id) this.drop(name);
       return answer;
     } finally {
       this.requests.delete(request);
@@ -211,10 +216,10 @@ export class SeenUsernames {
     return this.moved.has(name) || [...this.requests].some((r) => r.name === name && r.on.size > 0);
   }
 
-  /** Whether somebody is waiting for Telegram to tell whose this username is. */
-  isAsking(ref: string): boolean {
-    const name = usernameIn(ref);
-    return [...this.requests].some((r) => r.name === name);
+  /** Whether an older list of chats must not be trusted about this username. */
+  inDoubt(ref: string): boolean {
+    const name = usernameIn(ref) ?? "";
+    return this.moved.has(name) || this.disputed.has(name) || [...this.requests].some((r) => r.name === name);
   }
 
   /** Do something if a request under way finds a chat with this username. */
@@ -256,25 +261,44 @@ export class SeenUsernames {
         else if (!partial) note(request, "off", id);
       }
       if (inside) continue;
-      if (!partial) for (const name of [...(this.names.get(id) ?? [])]) if (!names.includes(name)) this.drop(name);
-      for (const name of names) if ((this.owners.get(name)?.id ?? id) !== id) this.drop(name);
-      if (!entity?.accessHash) continue;
-      for (const name of names) this.setOwner(name, id, entity);
+      for (const name of partial ? [] : [...(this.names.get(id) ?? [])]) {
+        if (!names.includes(name)) this.dispute(name);
+      }
+      for (const name of names) {
+        const owner = this.owners.get(name);
+        if (owner && owner.id !== id) this.dispute(name);
+        if (!entity?.accessHash || this.disputed.has(name)) continue;
+        // teleproto takes only the main username from a chat it was not asked about, and so do we.
+        if (owner?.asked || name === entity.username?.toLowerCase()) this.setOwner(name, id, entity, !!owner?.asked);
+        else if (owner) this.dispute(name);
+      }
     }
   }
 
-  private setOwner(name: string, id: string, entity: Named, answered = false): void {
-    const before = this.owners.get(name);
-    const main = entity.username?.toLowerCase() === name;
-    const asked = answered || (before?.id === id && before.asked);
+  private dispute(name: string): void {
+    this.disputed.add(name);
+    this.drop(name);
+  }
+
+  private setOwner(name: string, id: string, entity: Named, asked: boolean): void {
     // Inserted anew, so the map stays ordered by age.
     this.drop(name);
     // Not InputPeerSelf for the account itself: it does not say whose ID it is.
-    this.owners.set(name, { id, peer: getInputPeer(entity, false), at: Date.now(), main, asked });
+    this.owners.set(name, { id, peer: getInputPeer(entity, false), at: Date.now(), asked });
     const names = this.names.get(id);
     if (names) names.add(name);
     else this.names.set(id, new Set([name]));
-    if (this.owners.size > SEEN_MAX) this.drop(this.owners.keys().next().value as string);
+    if (this.owners.size > SEEN_MAX) this.dropOldest();
+  }
+
+  /** The ones Telegram was asked about go last: they tell a late answer from a new owner. */
+  private dropOldest(): void {
+    for (const [name, { asked }] of this.owners) {
+      if (asked) continue;
+      this.drop(name);
+      return;
+    }
+    this.drop(this.owners.keys().next().value as string);
   }
 
   private drop(name: string): void {

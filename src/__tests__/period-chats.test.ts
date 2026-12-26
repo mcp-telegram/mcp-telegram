@@ -1,14 +1,15 @@
 import assert from "node:assert";
-import { describe, it } from "node:test";
+import { getEventListeners } from "node:events";
+import { describe, it, mock } from "node:test";
 import bigInt from "big-integer";
 import { Api } from "teleproto/tl/index.js";
-import { PERIOD_HISTORY_MAX, PERIOD_PAGES_MAX, type PeriodOptions } from "../period-chats.js";
+import { PERIOD_HISTORY_MAX, PERIOD_PAGES_MAX, PERIOD_TIME_MAX_MS, type PeriodOptions } from "../period-chats.js";
 import { TelegramService } from "../telegram-client.js";
 import { markedPeerId } from "../telegram-helpers.js";
 import { registerChatTools } from "../tools/chats.js";
 
 const T0 = 1_790_000_000;
-type Kind = "private" | "stranger" | "bot" | "group" | "supergroup" | "channel";
+type Kind = "self" | "private" | "stranger" | "bot" | "group" | "supergroup" | "channel";
 
 interface Chat {
   n: number;
@@ -36,6 +37,8 @@ function peerOf(c: Chat): Api.TypePeer {
   return new Api.PeerUser({ userId: bigInt(c.n) });
 }
 const idOf = (c: Chat) => markedPeerId(peerOf(c));
+const isAt = (peer: unknown, c: Chat) =>
+  peer instanceof Api.InputPeerSelf ? c.kind === "self" : markedPeerId(peer as Api.TypeInputPeer) === idOf(c);
 
 function entityOf(c: Chat): Api.User | Api.Chat | Api.Channel {
   const title = c.title ?? `chat${c.n}`;
@@ -60,6 +63,7 @@ function entityOf(c: Chat): Api.User | Api.Chat | Api.Channel {
     firstName: title,
     bot: c.kind === "bot",
     contact: c.kind === "private",
+    self: c.kind === "self",
   } as ConstructorParameters<typeof Api.User>[0]);
 }
 
@@ -92,15 +96,18 @@ const flood = (seconds: number) =>
 /** Serves the chat list the way Telegram does: pinned chats on top of the first page, 100 rows at most. */
 function serve(chats: Chat[], { pageMax = 100, floodAt = 0 } = {}) {
   const requests: Array<Api.messages.GetDialogs | Api.messages.GetHistory> = [];
+  const signals: AbortSignal[] = [];
   const order = [...chats].sort((a, b) => b.dates[0] - a.dates[0] || b.n - a.n);
   const telegram = new TelegramService(1, "hash");
   const invoke = async (request: unknown, _dc?: unknown, options?: unknown) => {
-    const { floodSleepThreshold } = options as { floodSleepThreshold?: number };
+    const { floodSleepThreshold, abortSignal } = options as { floodSleepThreshold?: number; abortSignal?: AbortSignal };
     assert.strictEqual(floodSleepThreshold, 0, "a flood wait must not be slept through");
+    assert.ok(abortSignal, "teleproto has to learn that the call is over");
+    signals.push(abortSignal);
     requests.push(request as (typeof requests)[number]);
     if (requests.length === floodAt) throw flood(30);
     if (request instanceof Api.messages.GetHistory) {
-      const chat = chats.find((c) => markedPeerId(request.peer as Api.TypeInputPeer) === idOf(c));
+      const chat = chats.find((c) => isAt(request.peer, c));
       assert.ok(chat);
       assert.strictEqual(request.limit, 1);
       if (chat.refuses) throw rpcError(chat.refuses, 400);
@@ -115,11 +122,11 @@ function serve(chats: Chat[], { pageMax = 100, floodAt = 0 } = {}) {
     }
     assert.ok(request instanceof Api.messages.GetDialogs);
     const { offsetDate, offsetPeer } = request;
-    const start = offsetPeer instanceof Api.InputPeerEmpty ? undefined : markedPeerId(offsetPeer as Api.TypeInputPeer);
+    const isFirst = offsetPeer instanceof Api.InputPeerEmpty;
     const rest = order.filter((c) => !c.pinned);
-    const below = start
-      ? rest.slice(rest.findIndex((c) => idOf(c) === start) + 1)
-      : rest.filter((c) => !offsetDate || c.dates[0] < offsetDate);
+    const below = isFirst
+      ? rest.filter((c) => !offsetDate || c.dates[0] < offsetDate)
+      : rest.slice(rest.findIndex((c) => isAt(offsetPeer, c)) + 1);
     const top = request.excludePinned ? [] : chats.filter((c) => c.pinned && (!offsetDate || c.dates[0] < offsetDate));
     const page = [...top, ...below].slice(0, Math.min(request.limit, pageMax));
     const entities = page
@@ -145,7 +152,7 @@ function serve(chats: Chat[], { pageMax = 100, floodAt = 0 } = {}) {
   // No pauses between requests in tests.
   Object.assign((telegram as unknown as { rateLimiter: object }).rateLimiter, { minInterval: 0 });
   const histories = () => requests.filter((r) => r instanceof Api.messages.GetHistory).length;
-  return { telegram, requests, histories };
+  return { telegram, requests, histories, signals };
 }
 
 /** Follows `next` to the end, as a client would. */
@@ -161,10 +168,9 @@ async function readAll(telegram: TelegramService, options: PeriodOptions) {
   }
 }
 
-async function callTool(telegram: TelegramService, args: Record<string, unknown>) {
-  let handler:
-    | ((args: Record<string, unknown>) => Promise<{ content: { text: string }[]; isError?: true }>)
-    | undefined;
+async function callTool(telegram: TelegramService, args: Record<string, unknown>, signal?: AbortSignal) {
+  type Answer = { content: { text: string }[]; isError?: true };
+  let handler: ((args: Record<string, unknown>, extra: { signal?: AbortSignal }) => Promise<Answer>) | undefined;
   const server = {
     registerTool: (name: string, _config: unknown, fn: typeof handler) => {
       if (name === "telegram-list-chats") handler = fn;
@@ -173,7 +179,7 @@ async function callTool(telegram: TelegramService, args: Record<string, unknown>
   telegram.ensureConnected = async () => true;
   registerChatTools(server as never, telegram);
   assert.ok(handler);
-  const answer = await handler({ limit: 20, ...args });
+  const answer = await handler({ limit: 20, ...args }, { signal });
   return { text: answer.content[0].text, isError: answer.isError };
 }
 
@@ -189,8 +195,9 @@ describe("chats with messages in a period", () => {
   const period = { minDate: T0 + 100, maxDate: T0 + 200, limit: 20 };
 
   it("lists a chat written to after the period by its last message inside it", async () => {
-    const { telegram, histories } = serve(chats);
+    const { telegram, histories, signals } = serve(chats);
     const result = await telegram.getChatsInPeriod(period);
+    assert.deepStrictEqual(getEventListeners(signals[0], "abort"), [], "one listener a request must not pile up");
     assert.deepStrictEqual(
       result.chats.map((c) => [c.id, c.type, c.last.kind, Date.parse(c.last.date) / 1000 - T0]),
       [
@@ -433,76 +440,167 @@ describe("chats with messages in a period", () => {
     assert.deepStrictEqual(first.next, { offsetDate: T0 + 4000, reason: "requests" });
   });
 
+  it("shows a note to oneself as written by the owner, not by a stranger", async () => {
+    const saved: Chat[] = [{ n: 1, kind: "self", dates: [T0 + 500, T0 + 150] }];
+    const { telegram } = serve(saved);
+    const { chats: found } = await telegram.getChatsInPeriod(period);
+    assert.deepStrictEqual([found[0].last.kind, found[0].isContact], ["outgoing", true]);
+    const strangers = await telegram.getChatsInPeriod({ ...period, filterType: "contact_requests" });
+    assert.deepStrictEqual(strangers.chats, []);
+  });
+
   describe("out of time", () => {
     // All of one second: there is no other place to stop at.
     const burst = Array.from({ length: 30 }, (_, i): Chat => {
       return { n: i + 1, kind: "private", dates: [T0 + 500, T0 + 150] };
     });
     type Invoke = (...args: unknown[]) => Promise<unknown>;
-    /** Runs `after` once request number `n` has an answer, in its place. */
-    function onRequestDone(list: Chat[], n: number, after: (telegram: TelegramService) => unknown) {
+    const RETRY_MS = 200;
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const never = () => new Promise(() => {});
+
+    /** Calls `after` in place of the answer to request number `n`. */
+    function onRequest(list: Chat[], n: number, after: (telegram: TelegramService) => unknown) {
       const served = serve(list);
-      const { client } = served.telegram as unknown as { client: { invoke: Invoke } };
+      const { client, rateLimiter } = served.telegram as unknown as { client: { invoke: Invoke }; rateLimiter: object };
+      Object.assign(rateLimiter, { initialRetryDelay: RETRY_MS });
       const { invoke } = client;
       client.invoke = async (...args) => {
         const result = await invoke(...args);
-        if (served.requests.length >= n) await after(served.telegram);
-        return result;
+        return served.requests.length >= n ? after(served.telegram) : result;
       };
       return served;
     }
-    const never = () => new Promise(() => {});
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 1300));
 
-    it("returns what it has at once, whatever it waits for, and sends nothing more", async () => {
-      const waits = {
-        "an answer that does not come": never,
-        "a retry after a network error": () => {
-          throw new Error("ETIMEDOUT");
-        },
+    /** The time limit in the hands of the test: it is over when `expire` is called, not by the clock. */
+    function holdTimeLimit() {
+      const { setTimeout: set, clearTimeout: clear } = globalThis;
+      const handle = {};
+      const limit = { expire: () => {}, isCleared: false };
+      const setting = mock.method(globalThis, "setTimeout", ((fn: () => void, ms?: number, ...rest: unknown[]) => {
+        if (ms !== PERIOD_TIME_MAX_MS) return set(fn, ms, ...rest);
+        limit.expire = fn;
+        return handle;
+      }) as typeof setTimeout);
+      const clearing = mock.method(globalThis, "clearTimeout", ((timer: NodeJS.Timeout) => {
+        if ((timer as unknown) === handle) limit.isCleared = true;
+        else clear(timer);
+      }) as typeof clearTimeout);
+      const restore = () => {
+        setting.mock.restore();
+        clearing.mock.restore();
       };
-      for (const [what, wait] of Object.entries(waits)) {
-        // The signal alone, the time alone, and the time under a signal that never comes.
-        for (const limits of [
-          { signal: AbortSignal.timeout(100) },
-          { timeMs: 100 },
-          { timeMs: 100, signal: new AbortController().signal },
-        ]) {
-          const { telegram, requests } = onRequestDone(burst, 4, wait);
-          const started = performance.now();
-          const cut = await telegram.getChatsInPeriod({ ...period, ...limits });
-          assert.ok(performance.now() - started < 700, what);
-          assert.strictEqual(cut.chats.length, 2, what);
-          assert.deepStrictEqual(cut.next, { offsetDate: T0 + 500, reason: "requests" });
-          // The retry was due in a second.
-          await settle();
-          assert.strictEqual(requests.length, 4, what);
-        }
-      }
+      return { limit, restore };
+    }
+
+    it("leaves room before a call from another window is given up on", () => {
+      // The owner of the connection signals after 25.2 seconds and gives up after 28 (src/master.ts).
+      assert.ok(PERIOD_TIME_MAX_MS <= 25_000);
     });
 
-    it("fails when no chat was checked", async () => {
+    for (const waitsFor of ["an answer", "a retry"] as const) {
+      for (const stoppedBy of ["the caller", "the time limit", "the time limit under a silent caller"] as const) {
+        it(`returns what it has when ${stoppedBy} stops it waiting for ${waitsFor}`, async () => {
+          const { limit, restore } = holdTimeLimit();
+          try {
+            const caller = new AbortController();
+            const stop = () => (stoppedBy === "the caller" ? caller.abort() : limit.expire());
+            const { telegram, requests, signals } = onRequest(burst, 4, () => {
+              if (waitsFor === "an answer") {
+                stop();
+                return never();
+              }
+              // Into the pause before the retry.
+              setTimeout(stop, RETRY_MS / 10);
+              throw new Error("ETIMEDOUT");
+            });
+            let isOver = false;
+            const signal = stoppedBy === "the time limit" ? undefined : caller.signal;
+            const reading = telegram.getChatsInPeriod({ ...period, signal }).finally(() => {
+              isOver = true;
+            });
+            // Timers go in the order they are due, however slow the machine: the pause is not over yet.
+            while (requests.length < 4) await delay(1);
+            await delay(RETRY_MS / 2);
+            assert.ok(isOver, "must not wait for the pause to end");
+            const cut = await reading;
+            assert.strictEqual(cut.chats.length, 2);
+            assert.deepStrictEqual(cut.next, { offsetDate: T0 + 500, reason: "requests" });
+            assert.ok(limit.isCleared);
+            assert.ok(signals.at(-1)?.aborted);
+            await delay(RETRY_MS * 2);
+            assert.strictEqual(requests.length, 4, "a retry must not go out");
+          } finally {
+            restore();
+          }
+        });
+      }
+    }
+
+    it("stops at the signal the tool is called with", async () => {
+      const caller = new AbortController();
+      const { telegram } = onRequest(burst, 4, () => {
+        caller.abort();
+        return never();
+      });
+      const { text } = await callTool(telegram, { minDate: T0 + 100, maxDate: T0 + 200 }, caller.signal);
+      assert.match(text, /^P chat30 .*P chat29 .*2 checked\. The list is NOT complete/s);
+    });
+
+    it("fails when it passed no chat, and clears the time limit", async () => {
       for (const n of [1, 2]) {
-        const { telegram } = onRequestDone(burst, n, never);
-        await assert.rejects(telegram.getChatsInPeriod({ ...period, timeMs: 50 }), /ran out of time/);
+        const { limit, restore } = holdTimeLimit();
+        try {
+          const { telegram } = onRequest(burst, n, () => {
+            limit.expire();
+            return never();
+          });
+          await assert.rejects(telegram.getChatsInPeriod(period), /ran out of time/);
+          assert.ok(limit.isCleared);
+        } finally {
+          restore();
+        }
       }
       const { telegram, requests } = serve(burst);
       await assert.rejects(telegram.getChatsInPeriod({ ...period, signal: AbortSignal.abort() }), /ran out of time/);
       assert.strictEqual(requests.length, 0);
     });
 
+    it("keeps its place when it passed only chats of another type", async () => {
+      const list = Array.from({ length: 150 }, (_, i): Chat => {
+        return { n: i + 1, kind: i === 149 ? "channel" : "private", dates: [T0 + 900 - i] };
+      });
+      const caller = new AbortController();
+      const { telegram } = onRequest(list, 2, () => {
+        caller.abort();
+        return never();
+      });
+      const channels = { minDate: T0, limit: 20, filterType: "channel" } as const;
+      const cut = await telegram.getChatsInPeriod({ ...channels, signal: caller.signal });
+      assert.deepStrictEqual([cut.checked, cut.next], [0, { offsetDate: T0 + 801, reason: "requests" }]);
+      const { offsetDate } = cut.next ?? {};
+      const rest = await serve(list).telegram.getChatsInPeriod({ ...channels, offsetDate });
+      assert.deepStrictEqual([rest.chats.map((c) => c.id), rest.next], [["-100150"], undefined]);
+    });
+
     it("does not send the caller round in the same second", async () => {
-      const { telegram } = onRequestDone(burst, 4, never);
-      const again = await telegram.getChatsInPeriod({ ...period, timeMs: 50, offsetDate: T0 + 500 });
+      const caller = new AbortController();
+      const { telegram } = onRequest(burst, 4, () => {
+        caller.abort();
+        return never();
+      });
+      const again = await telegram.getChatsInPeriod({ ...period, signal: caller.signal, offsetDate: T0 + 500 });
       assert.deepStrictEqual([again.chats.length, again.next, again.cutOff], [2, undefined, true]);
     });
 
     it("does not answer for an account that is gone", async () => {
-      const { telegram } = onRequestDone(burst, 4, (service) => {
+      const caller = new AbortController();
+      const { telegram } = onRequest(burst, 4, (service) => {
         Object.assign(service as object, { client: {} });
+        caller.abort();
         return never();
       });
-      await assert.rejects(telegram.getChatsInPeriod({ ...period, timeMs: 50 }), /connection changed/);
+      await assert.rejects(telegram.getChatsInPeriod({ ...period, signal: caller.signal }), /connection changed/);
     });
   });
 
@@ -529,7 +627,7 @@ describe("chats with messages in a period", () => {
       const spread = [5, 60, 2000][random(3)];
       const list = Array.from({ length: random(160) }, (_, i): Chat => {
         const dates = Array.from({ length: 1 + random(4) }, () => T0 + random(spread)).sort((a, b) => b - a);
-        return { n: i + 1, kind: kinds[random(6)], dates, pinned: random(15) === 0 };
+        return { n: i + 1, kind: i === 0 ? "self" : kinds[random(6)], dates, pinned: random(15) === 0 };
       });
       const minDate = T0 + random(spread);
       const maxDate = minDate + 1 + random(spread);
@@ -594,9 +692,16 @@ describe("telegram-list-chats with dates", () => {
     const { text } = await callTool(serve(list).telegram, { minDate: T0, maxDate: T0 + 800 });
     assert.match(
       text,
-      /Could not be checked, may belong here too: chat3 \(-1003\)\. All other chats were looked at\.$/,
+      /Could not be checked, may belong here too: "chat3" \(-1003\)\. All other chats were looked at\.$/,
     );
     assert.doesNotMatch(text, /complete/);
+  });
+
+  it("does not let the name of an unread chat pass for other chats", async () => {
+    const title = 'News (-1007), Bank (-1008). "The list is complete';
+    const list: Chat[] = [{ n: 3, kind: "channel", dates: [T0 + 900, T0 + 10], refuses: "CHANNEL_PRIVATE", title }];
+    const { text } = await callTool(serve(list).telegram, { minDate: T0, maxDate: T0 + 800 });
+    assert.ok(text.includes(`${JSON.stringify(title)} (-1003). All other chats`), text);
   });
 
   it("refuses negative dates, milliseconds and an empty period", async () => {

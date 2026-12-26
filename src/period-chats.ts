@@ -17,8 +17,6 @@ export interface PeriodOptions {
   offsetDate?: number;
   /** Aborted when the caller is about to give up: the chats found so far are returned at once. */
   signal?: AbortSignal;
-  /** How long the reading may take, PERIOD_TIME_MAX_MS when left out. */
-  timeMs?: number;
 }
 
 export interface PeriodChat {
@@ -58,7 +56,7 @@ export const PERIOD_PAGES_MAX = 10;
  */
 export const PERIOD_HISTORY_MAX = 50;
 /** One call reads no longer than this: a call from another window is given up on after 28 seconds. */
-const PERIOD_TIME_MAX_MS = 20_000;
+export const PERIOD_TIME_MAX_MS = 20_000;
 const INT32_MAX = 0x7fffffff;
 
 interface Entry {
@@ -179,7 +177,8 @@ function describe({ dialog, entity }: Entry): Omit<PeriodChat, "last"> {
     name: nameOf(entity),
     type: isGroup ? "group" : dialog.peer instanceof Api.PeerChannel ? "channel" : "private",
     unreadCount: dialog.unreadCount,
-    ...(isUser ? { isBot: Boolean(entity.bot), isContact: Boolean(entity.contact) } : {}),
+    // Oneself (Saved Messages) is no stranger, whether or not in the contacts.
+    ...(isUser ? { isBot: Boolean(entity.bot), isContact: Boolean(entity.contact || entity.self) } : {}),
   };
 }
 
@@ -188,9 +187,14 @@ function matches(chat: Omit<PeriodChat, "last">, filter?: ChatTypeFilter): boole
   return !filter || chat.type === filter;
 }
 
-function kindOf(message: Entry["message"], type: PeriodChat["type"]): PeriodChat["last"]["kind"] {
+function kindOf(
+  message: Entry["message"],
+  type: PeriodChat["type"],
+  entity: Entry["entity"],
+): PeriodChat["last"]["kind"] {
   if (message instanceof Api.MessageService) return "service";
-  if (message.out) return "outgoing";
+  // Telegram does not mark notes to oneself (Saved Messages) as outgoing.
+  if (message.out || (entity instanceof Api.User && entity.self)) return "outgoing";
   return type === "channel" ? "post" : "incoming";
 }
 
@@ -262,8 +266,9 @@ export async function findPeriodChats(invoke: PeriodInvoke, options: PeriodOptio
   const ask: Ask = (request) => untilStopped(invoke(request, stop), stop);
   let asked = 0;
   let askedDate: number | undefined;
+  let first: number | undefined;
   let reached: number | undefined;
-  const timer = setTimeout(() => late.abort(), options.timeMs ?? PERIOD_TIME_MAX_MS);
+  const timer = setTimeout(() => late.abort(), PERIOD_TIME_MAX_MS);
   try {
     for await (const entry of chatsByDate(ask, start)) {
       if (entry === "cut off") {
@@ -292,6 +297,7 @@ export async function findPeriodChats(invoke: PeriodInvoke, options: PeriodOptio
         break;
       }
       reached = date;
+      first ??= date;
       // Without the chat itself neither its type nor its address is known.
       if (!entry.entity) {
         found.checked++;
@@ -314,7 +320,10 @@ export async function findPeriodChats(invoke: PeriodInvoke, options: PeriodOptio
         continue;
       }
       if (!message || message.date < from) continue;
-      const last = { date: new Date(message.date * 1000).toISOString(), kind: kindOf(message, chat.type) };
+      const last = {
+        date: new Date(message.date * 1000).toISOString(),
+        kind: kindOf(message, chat.type, entry.entity),
+      };
       found.chats.push({ ...chat, last });
     }
   } catch (e) {
@@ -323,7 +332,8 @@ export async function findPeriodChats(invoke: PeriodInvoke, options: PeriodOptio
     if (reached === undefined) throw e;
     const waitSeconds = floodSeconds(e);
     if (waitSeconds !== null) found.next = { offsetDate: reached, reason: "flood", waitSeconds };
-    else if (!(e instanceof OutOfTime) || found.checked === 0) throw e;
+    // Chats of another type are not counted as checked, but passing them is progress too.
+    else if (!(e instanceof OutOfTime) || (found.checked === 0 && reached === first)) throw e;
     // Still in the second the call began with: the next one would end here too.
     else if (reached === start) found.cutOff = true;
     else found.next = { offsetDate: reached, reason: "requests" };

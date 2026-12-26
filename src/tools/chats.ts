@@ -42,7 +42,8 @@ function periodText({ chats, checked, unreadable, cutOff, next }: PeriodChats, i
   const notes = [`${chats.length} chats with messages in the period, ${checked} checked.`];
   if (unreadable.length) {
     notes.push(
-      `Could not be checked, may belong here too: ${unreadable.map((c) => `${oneLine(c.name)} (${c.id})`).join(", ")}.`,
+      // Quoted: in a running line a name could pass for other chats, or for the words after them.
+      `Could not be checked, may belong here too: ${unreadable.map((c) => `${JSON.stringify(oneLine(c.name))} (${c.id})`).join(", ")}.`,
     );
   }
   if (cutOff) notes.push("The list may be incomplete: Telegram broke it off or answers too slowly. Try again later.");
@@ -68,7 +69,12 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
         "List Telegram chats with unread counts, type indicators, and contact status. With minDate or maxDate lists only the chats that had messages in that period, sent or received, archived chats included, with the time of the last message of the period",
       inputSchema: {
         limit: z.number().default(20).describe("Number of chats to return"),
-        offsetDate: z.number().optional().describe("Unix timestamp offset for pagination"),
+        offsetDate: z
+          .number()
+          .optional()
+          .describe(
+            "Unix timestamp offset for pagination. With minDate or maxDate pass only the value given by the previous answer",
+          ),
         minDate: z.number().optional().describe("Unix timestamp: only chats with messages at or after this date"),
         maxDate: z.number().optional().describe("Unix timestamp: only chats with messages before this date"),
         filterType: z

@@ -40,7 +40,8 @@ import {
   writeAll,
 } from "./media-transfer.js";
 import { describeContent, type MessageMediaInfo, pollAnswerLabel } from "./message-media.js";
-import { FLOOD_WAIT_ERROR_PREFIX, RateLimiter } from "./rate-limiter.js";
+import { findPeriodChats, type PeriodChats, type PeriodInvoke, type PeriodOptions } from "./period-chats.js";
+import { extractFloodWaitSeconds, FLOOD_WAIT_ERROR_PREFIX, RateLimiter } from "./rate-limiter.js";
 import { SeenUsernames, usernameIn } from "./seen-usernames.js";
 import type {
   AllStoriesSummary,
@@ -2391,6 +2392,31 @@ export class TelegramService {
     return filterType ? mapped.filter((d) => d.type === filterType).slice(0, limit) : mapped;
   }
 
+  /** Chats with a message in the period, see findPeriodChats. A flood wait ends the reading at once. */
+  async getChatsInPeriod(options: PeriodOptions): Promise<PeriodChats> {
+    const client = this.client;
+    if (!client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    const invoke: PeriodInvoke = async (request, signal) => {
+      // Passed around the rate limiter, which would wait and try again with chats in hand.
+      const answer = await this.rateLimiter.execute(async () => {
+        try {
+          signal.throwIfAborted();
+          return { result: await this.invokeAs(client, request, { floodSleepThreshold: 0, abortSignal: signal }) };
+        } catch (final) {
+          const isFlood = extractFloodWaitSeconds(final, rpcCode(final) ?? String(final)) !== null;
+          if (!isFlood && !signal.aborted) throw final;
+          return { final };
+        }
+      }, "getChatsInPeriod");
+      if ("final" in answer) throw answer.final;
+      return answer.result;
+    };
+    const found = await findPeriodChats(invoke, options);
+    // A reading that ran out of time ends without waiting for its last request.
+    this.assertSameClient(client);
+    return found;
+  }
+
   async getUnreadDialogs(limit = 20): Promise<
     Array<{
       id: string;
@@ -2859,10 +2885,14 @@ export class TelegramService {
   }
 
   /** One request bound to `client`: fails if another account took its place before or meanwhile. */
-  private async invokeAs<T>(client: TelegramClient, request: Api.Request<unknown, T>): Promise<T> {
+  private async invokeAs<T>(
+    client: TelegramClient,
+    request: Api.Request<unknown, T>,
+    options?: { floodSleepThreshold: number; abortSignal?: AbortSignal },
+  ): Promise<T> {
     this.assertSameClient(client);
     try {
-      return (await client.invoke(request as never)) as T;
+      return (await client.invoke(request as never, undefined, options)) as T;
     } finally {
       // On failure too: an error of the replaced client says nothing about the chat.
       this.assertSameClient(client);

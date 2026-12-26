@@ -1,17 +1,76 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { PeriodChats } from "../period-chats.js";
 import { joinChatText, missingChatDetails, type TelegramService } from "../telegram-client.js";
 import { checkReadablePath } from "./file-access.js";
-import { DESTRUCTIVE, fail, ok, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
+import { DESTRUCTIVE, fail, ok, oneLine, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
+
+function chatLine(d: {
+  id: string;
+  name: string;
+  type: string;
+  unreadCount: number;
+  isBot?: boolean;
+  isContact?: boolean;
+}): string {
+  const prefix = d.type === "group" ? "G" : d.type === "channel" ? "C" : "P";
+  const botTag = d.isBot ? " [bot]" : "";
+  const contactTag = d.type === "private" && d.isContact === false ? " [not in contacts]" : "";
+  const unread = d.unreadCount > 0 ? ` [${d.unreadCount} unread]` : "";
+  return `${prefix} ${oneLine(d.name)} (${d.id})${botTag}${contactTag}${unread}`;
+}
+
+/** Past this a timestamp is in milliseconds: in seconds it would be the year 5138. */
+const SECONDS_MAX = 1e11;
+
+/** Some clients send 0 for a date that was not given, and Telegram takes it as "no bound" too. */
+const setDate = (date?: number) => date || undefined;
+
+function periodProblem({ minDate, maxDate, offsetDate }: Record<string, number | undefined>): string | undefined {
+  if ([minDate, maxDate, offsetDate].some((d) => d !== undefined && (d < 0 || d > SECONDS_MAX))) {
+    return "Dates are Unix timestamps in seconds: not negative, not in milliseconds";
+  }
+  if (minDate !== undefined && maxDate !== undefined && minDate >= maxDate) return "minDate must be before maxDate";
+  return undefined;
+}
+
+const LAST_KIND = { incoming: "incoming", outgoing: "outgoing", post: "channel post", service: "service event" };
+
+/** The answer always tells whether the list is whole: a cut one must not pass for all the chats. */
+function periodText({ chats, checked, unreadable, cutOff, next }: PeriodChats, isFirst: boolean): string {
+  const lines = chats.map((c) => `${chatLine(c)} [last in period: ${c.last.date}, ${LAST_KIND[c.last.kind]}]`);
+  const notes = [`${chats.length} chats with messages in the period, ${checked} checked.`];
+  if (unreadable.length) {
+    notes.push(
+      `Could not be checked, may belong here too: ${unreadable.map((c) => `${oneLine(c.name)} (${c.id})`).join(", ")}.`,
+    );
+  }
+  if (cutOff) notes.push("The list may be incomplete: Telegram broke it off or answers too slowly. Try again later.");
+  else if (!next) {
+    // A chat written to between the calls has moved above the place the reading goes on from.
+    if (!isFirst)
+      notes.push("This is the end of the list. Chats that got new messages between the calls may be missing.");
+    else notes.push(unreadable.length ? "All other chats were looked at." : "The list is complete.");
+  } else {
+    const wait = next.reason === "flood" ? ` after ${next.waitSeconds} seconds (Telegram asks to wait)` : "";
+    notes.push(
+      `The list is NOT complete. For the rest repeat the call with the same dates and offsetDate ${next.offsetDate}${wait}.`,
+    );
+  }
+  return [...lines, ...(lines.length ? [""] : []), notes.join(" ")].join("\n");
+}
 
 export function registerChatTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
     "telegram-list-chats",
     {
-      description: "List Telegram chats with unread counts, type indicators, and contact status",
+      description:
+        "List Telegram chats with unread counts, type indicators, and contact status. With minDate or maxDate lists only the chats that had messages in that period, sent or received, archived chats included, with the time of the last message of the period",
       inputSchema: {
         limit: z.number().default(20).describe("Number of chats to return"),
         offsetDate: z.number().optional().describe("Unix timestamp offset for pagination"),
+        minDate: z.number().optional().describe("Unix timestamp: only chats with messages at or after this date"),
+        maxDate: z.number().optional().describe("Unix timestamp: only chats with messages before this date"),
         filterType: z
           .enum(["private", "group", "channel", "contact_requests"])
           .optional()
@@ -19,22 +78,20 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
       },
       annotations: READ_ONLY,
     },
-    async ({ limit, offsetDate, filterType }) => {
+    async ({ limit, offsetDate, filterType, minDate, maxDate }, extra) => {
       const err = await requireConnection(telegram);
       if (err) return fail(new Error(err));
 
       try {
+        const period = { minDate: setDate(minDate), maxDate: setDate(maxDate), offsetDate: setDate(offsetDate) };
+        if (period.minDate !== undefined || period.maxDate !== undefined) {
+          const problem = periodProblem(period);
+          if (problem) return fail(new Error(problem));
+          const found = await telegram.getChatsInPeriod({ ...period, limit, filterType, signal: extra?.signal });
+          return ok(periodText(found, period.offsetDate === undefined));
+        }
         const dialogs = await telegram.getDialogs(limit, offsetDate, filterType);
-        const text = dialogs
-          .map((d) => {
-            const prefix = d.type === "group" ? "G" : d.type === "channel" ? "C" : "P";
-            const botTag = d.isBot ? " [bot]" : "";
-            const contactTag = d.type === "private" && d.isContact === false ? " [not in contacts]" : "";
-            const unread = d.unreadCount > 0 ? ` [${d.unreadCount} unread]` : "";
-            return `${prefix} ${d.name} (${d.id})${botTag}${contactTag}${unread}`;
-          })
-          .join("\n");
-        return ok(text || "No chats");
+        return ok(dialogs.map(chatLine).join("\n") || "No chats");
       } catch (e) {
         return fail(e);
       }

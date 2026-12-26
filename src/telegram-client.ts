@@ -573,8 +573,9 @@ function normalizeChatRef(ref: string): string {
   const plain = ref
     .normalize("NFKC")
     .replace(/[\p{Cf}\p{Mn}]/gu, "")
-    // trim() leaves U+0085, a line break, in place.
-    .replace(/^[\s\u0085]+|[\s\u0085]+$/g, "");
+    // A line break that trim() leaves in place.
+    .replace(/\u0085/g, " ")
+    .trim();
   if (!plain) throw new Error("The chat is empty: pass a numeric ID, an @username or a chat name");
   if (/^(@?me|this)$/i.test(plain)) return "me";
   // A display name stays as typed: joiners and selectors are part of ordinary emoji.

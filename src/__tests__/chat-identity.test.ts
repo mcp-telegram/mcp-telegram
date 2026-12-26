@@ -235,6 +235,13 @@ describe("the spelling of a reference does not turn it into a display name", () 
     await assert.rejects(service.resolveChat("\u0085@ann_chat"), /Cannot find chat/);
   });
 
+  it("a long run of spaces is read at once", async () => {
+    const { service } = setup(named("Bob"), { "contacts.ResolveUsername": notOccupied });
+    const started = performance.now();
+    await assert.rejects(service.resolveChat(`a${" \t\u0085".repeat(100_000)}b`), /Cannot find chat/);
+    assert.ok(performance.now() - started < 3000);
+  });
+
   it("the choice between chats of one name has a line for each", async () => {
     const twin = new Api.User({ id: bigInt(11), accessHash: bigInt(1), firstName: "Bob\n  Bank (12)" });
     const { service } = setup(named("Bob\n  Bank (12)"), { "contacts.ResolveUsername": notOccupied }, [twin]);

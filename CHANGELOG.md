@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.57.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.56.5...v1.57.0) (2026-12-26)
+
+
+### Added
+
+* telegram-list-chats finds chats with messages in a period ([#207](https://github.com/mcp-telegram/mcp-telegram/issues/207)) ([ec164b4](https://github.com/mcp-telegram/mcp-telegram/commit/ec164b4bf3581ff859c2dd01a100f44c052a68b5))
+
 ## [1.56.5](https://github.com/mcp-telegram/mcp-telegram/compare/v1.56.4...v1.56.5) (2026-12-25)
 
 

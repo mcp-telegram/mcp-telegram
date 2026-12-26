@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.57.2](https://github.com/mcp-telegram/mcp-telegram/compare/v1.57.1...v1.57.2) (2026-12-26)
+
+
+### Fixed
+
+* names and texts of other people cannot pass for entries of a list ([#211](https://github.com/mcp-telegram/mcp-telegram/issues/211)) ([9386958](https://github.com/mcp-telegram/mcp-telegram/commit/9386958848f72415f525270a70994f3fbe930cde))
+
 ## [1.57.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.57.0...v1.57.1) (2026-12-26)
 
 

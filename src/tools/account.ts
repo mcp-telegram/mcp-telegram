@@ -7,7 +7,9 @@ import {
   DESTRUCTIVE,
   fail,
   isSafeAbsolutePath,
+  messageText,
   ok,
+  oneLine,
   READ_ONLY,
   requireConnection,
   WRITE,
@@ -86,7 +88,7 @@ export function registerAccountTools(server: McpServer, telegram: TelegramServic
         const text = folders
           .map(
             (f) =>
-              `[${f.id}] ${f.emoticon ? `${f.emoticon} ` : ""}${f.title} (${f.includeCount} chats, ${f.pinnedCount} pinned)`,
+              `[${f.id}] ${f.emoticon ? `${oneLine(f.emoticon)} ` : ""}${oneLine(f.title)} (${f.includeCount} chats, ${f.pinnedCount} pinned)`,
           )
           .join("\n");
         return ok(`${text}\n\nPass folderId to list the chats in a folder.`);
@@ -143,7 +145,7 @@ export function registerAccountTools(server: McpServer, telegram: TelegramServic
         const text = sessions
           .map(
             (s) =>
-              `${s.current ? "→ " : "  "}${s.device} (${s.platform}) — ${s.appName} ${s.appVersion}\n    IP: ${s.ip} (${s.country}) | Last active: ${s.dateActive}${s.current ? " [CURRENT]" : ""}\n    Hash: ${s.hash}`,
+              `${s.current ? "→ " : "  "}${oneLine(s.device)} (${oneLine(s.platform)}) — ${oneLine(s.appName)} ${oneLine(s.appVersion)}\n    IP: ${s.ip} (${s.country}) | Last active: ${s.dateActive}${s.current ? " [CURRENT]" : ""}\n    Hash: ${s.hash}`,
           )
           .join("\n\n");
         return ok(text);
@@ -320,7 +322,7 @@ export function registerAccountTools(server: McpServer, telegram: TelegramServic
         const text = links
           .map(
             (l) =>
-              `${l.link}${l.title ? ` (${l.title})` : ""} — ${l.usageCount} uses${l.expired ? " [EXPIRED]" : ""}${l.revoked ? " [REVOKED]" : ""}`,
+              `${l.link}${l.title ? ` (${oneLine(l.title)})` : ""} — ${l.usageCount} uses${l.expired ? " [EXPIRED]" : ""}${l.revoked ? " [REVOKED]" : ""}`,
           )
           .join("\n");
         return ok(text);
@@ -358,7 +360,8 @@ export function registerAccountTools(server: McpServer, telegram: TelegramServic
   server.registerTool(
     "telegram-get-drafts",
     {
-      description: "Get all saved message drafts across chats",
+      description:
+        "Get all saved message drafts across chats. Lines of a draft after the first are indented by two spaces, which are not part of the draft",
       inputSchema: {},
       annotations: READ_ONLY,
     },
@@ -369,7 +372,9 @@ export function registerAccountTools(server: McpServer, telegram: TelegramServic
       try {
         const drafts = await telegram.getAllDrafts();
         if (drafts.length === 0) return ok("No drafts");
-        const text = drafts.map((d) => `[${d.chatId}] ${d.chatTitle} (${d.date})\n  ${d.text}`).join("\n\n");
+        const text = drafts
+          .map((d) => `[${d.chatId}] ${oneLine(d.chatTitle)} (${d.date})\n  ${messageText(d.text)}`)
+          .join("\n\n");
         return ok(text);
       } catch (e) {
         return fail(e);
@@ -435,7 +440,7 @@ export function registerAccountTools(server: McpServer, telegram: TelegramServic
       try {
         const dialogs = await telegram.getSavedDialogs(limit);
         if (dialogs.length === 0) return ok("No saved dialogs");
-        const text = dialogs.map((d) => `[${d.peerId}] ${d.peerTitle} — last msg #${d.lastMsgId}`).join("\n");
+        const text = dialogs.map((d) => `[${d.peerId}] ${oneLine(d.peerTitle)} — last msg #${d.lastMsgId}`).join("\n");
         return ok(text);
       } catch (e) {
         return fail(e);
@@ -536,7 +541,7 @@ export function registerAccountTools(server: McpServer, telegram: TelegramServic
         const lines = items.map((s) => {
           const id = s.collectibleId ?? s.documentId ?? "empty";
           const until = s.until ? ` until=${s.until}` : " until=permanent";
-          const extra = s.title ? ` title="${s.title}"` : "";
+          const extra = s.title ? ` title="${oneLine(s.title)}"` : "";
           return `${s.kind} id=${id}${until}${extra}`;
         });
         return ok(`[${kind}]\n${lines.join("\n")}`);
@@ -659,7 +664,7 @@ export function registerAccountTools(server: McpServer, telegram: TelegramServic
       try {
         const title = await telegram.setPersonalChannel({ channelId, clear });
         if (clear) return ok("Personal channel cleared");
-        return ok(`Personal channel set to ${title ?? channelId}`);
+        return ok(`Personal channel set to ${oneLine(title ?? channelId ?? "")}`);
       } catch (e) {
         return fail(e);
       }

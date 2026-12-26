@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { NOT_A_VOICE_TEXT, type TelegramService } from "../telegram-client.js";
-import { fail, ok, READ_ONLY, requireConnection, WRITE } from "./shared.js";
+import { fail, messageText, ok, READ_ONLY, requireConnection, WRITE } from "./shared.js";
 
 export function registerTranscribeTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
@@ -31,7 +31,7 @@ export function registerTranscribeTools(server: McpServer, telegram: TelegramSer
           );
         }
         return ok(
-          `Transcription for message #${messageId}:\nTranscriptionId: ${result.transcriptionId}\nStatus: complete\n\n${result.text}`,
+          `Transcription for message #${messageId}:\nTranscriptionId: ${result.transcriptionId}\nStatus: complete\n\n${messageText(result.text)}`,
         );
       } catch (e) {
         return fail(e);
@@ -66,7 +66,7 @@ export function registerTranscribeTools(server: McpServer, telegram: TelegramSer
           );
         }
         return ok(
-          `Transcription for message #${messageId}:\nTranscriptionId: ${result.transcriptionId}\nStatus: complete\n\n${result.text}`,
+          `Transcription for message #${messageId}:\nTranscriptionId: ${result.transcriptionId}\nStatus: complete\n\n${messageText(result.text)}`,
         );
       } catch (e) {
         return fail(e);

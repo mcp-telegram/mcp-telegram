@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { TelegramService } from "../telegram-client.js";
 import { checkReadablePath, prepareWritablePath, releaseReservedPath } from "./file-access.js";
-import { fail, ok, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
+import { fail, messageText, ok, oneLine, READ_ONLY, requireConnection, WRITE } from "./shared.js";
 
 export function registerMediaTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
@@ -237,9 +237,9 @@ export function registerMediaTools(server: McpServer, telegram: TelegramService)
         if (!preview) return ok("No preview available");
         const lines = [`type: ${preview.type}`];
         if (preview.url) lines.push(`url: ${preview.url}`);
-        if (preview.siteName) lines.push(`site: ${sanitize(preview.siteName)}`);
-        if (preview.title) lines.push(`title: ${sanitize(preview.title)}`);
-        if (preview.description) lines.push(`description: ${sanitize(preview.description)}`);
+        if (preview.siteName) lines.push(`site: ${oneLine(preview.siteName)}`);
+        if (preview.title) lines.push(`title: ${oneLine(preview.title)}`);
+        if (preview.description) lines.push(`description: ${messageText(preview.description)}`);
         return ok(lines.join("\n"));
       } catch (e) {
         return fail(e);

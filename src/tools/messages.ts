@@ -41,8 +41,8 @@ function renderCallbackAnswer(a: {
     return BOT_RESPONSE_TIMEOUT_TEXT;
   }
   const lines: string[] = [];
-  if (a.message) lines.push(a.alert ? `alert: ${a.message}` : `message: ${a.message}`);
-  if (a.url) lines.push(`url: ${a.url}`);
+  if (a.message) lines.push(`${a.alert ? "alert" : "message"}: ${messageText(a.message)}`);
+  if (a.url) lines.push(`url: ${oneLine(a.url)}`);
   if (a.nativeUi) lines.push("opensNativeUi: true");
   if (lines.length === 0) lines.push("Button pressed — no response from the bot.");
   return lines.join("\n");
@@ -280,9 +280,9 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
             const botTag = d.isBot ? " [bot]" : "";
             const contactTag = d.type === "private" && d.isContact === false ? " [not in contacts]" : "";
             const forumTag = d.forum ? " [forum]" : "";
-            let line = `${prefix} ${d.name} (${d.id})${botTag}${contactTag}${forumTag} [${d.unreadCount} unread]`;
+            let line = `${prefix} ${oneLine(d.name)} (${d.id})${botTag}${contactTag}${forumTag} [${d.unreadCount} unread]`;
             if (d.topics && d.topics.length > 0) {
-              const topicLines = d.topics.map((t) => `  # ${t.title} [${t.unreadCount} unread]`);
+              const topicLines = d.topics.map((t) => `  # ${oneLine(t.title)} [${t.unreadCount} unread]`);
               line += `\n${topicLines.join("\n")}`;
             }
             return line;
@@ -474,8 +474,8 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
         const translations = await telegram.translateText(chatId, messageIds, toLang);
         const text =
           translations.length === messageIds.length
-            ? translations.map((t, i) => `[#${messageIds[i]}] ${t}`).join("\n\n")
-            : translations.join("\n\n");
+            ? translations.map((t, i) => `[#${messageIds[i]}] ${messageText(t)}`).join("\n\n")
+            : translations.map((t) => messageText(t)).join("\n\n");
         return ok(text || "No translations");
       } catch (e) {
         const msg = (e as Error).message ?? "";
@@ -863,7 +863,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
           return ok(`Retracted vote from poll #${messageId}`);
         }
         return ok(
-          `Voted in poll #${messageId}: option(s) ${result.chosenLabels.join(", ")} | Total: ${result.totalVoters} voters`,
+          `Voted in poll #${messageId}: option(s) ${result.chosenLabels.map((l) => JSON.stringify(oneLine(l))).join(", ")} | Total: ${result.totalVoters} voters`,
         );
       } catch (e) {
         return fail(e);

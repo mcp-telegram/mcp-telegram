@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { TelegramService } from "../telegram-client.js";
-import { fail, ok, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
+import { fail, ok, oneLine, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
 
 export function isStarsEnabled(): boolean {
   return process.env.MCP_TELEGRAM_ENABLE_STARS === "1";
@@ -50,7 +50,7 @@ function renderStarsTxn(t: StarsTxn): string {
     t.reaction && "reaction",
   ].filter(Boolean);
   const flagStr = flags.length ? ` [${flags.join(",")}]` : "";
-  const label = t.title ? ` "${t.title}"` : "";
+  const label = t.title ? ` "${oneLine(t.title)}"` : "";
   return `  [${t.id}] ${formatStarsAmount(t.stars)} ${formatStarsPeer(t.peer)} date=${formatStarsDate(t.date)}${label}${flagStr}`;
 }
 

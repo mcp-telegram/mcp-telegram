@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { TelegramService } from "../telegram-client.js";
-import { fail, ok, READ_ONLY, requireConnection, WRITE } from "./shared.js";
+import { fail, ok, oneLine, READ_ONLY, requireConnection, WRITE } from "./shared.js";
 
 export function registerStickerTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
@@ -25,7 +25,7 @@ export function registerStickerTools(server: McpServer, telegram: TelegramServic
       try {
         const set = await telegram.getStickerSet(shortName);
         const lines: string[] = [];
-        lines.push(`📦 ${set.title} (${set.shortName})`);
+        lines.push(`📦 ${oneLine(set.title)} (${set.shortName})`);
         lines.push(`${set.count} stickers`);
         lines.push("");
 
@@ -68,7 +68,7 @@ export function registerStickerTools(server: McpServer, telegram: TelegramServic
         const lines: string[] = [];
         lines.push(`Found ${sets.length} sticker set(s) for "${query}":\n`);
         for (const set of sets) {
-          lines.push(`• ${set.title} — ${set.count} stickers`);
+          lines.push(`• ${oneLine(set.title)} — ${set.count} stickers`);
           lines.push(`  Short name: ${set.shortName}`);
         }
         lines.push("");
@@ -102,7 +102,7 @@ export function registerStickerTools(server: McpServer, telegram: TelegramServic
         const lines: string[] = [];
         lines.push(`${sets.length} installed sticker set(s):\n`);
         for (const set of sets) {
-          lines.push(`• ${set.title} — ${set.count} stickers`);
+          lines.push(`• ${oneLine(set.title)} — ${set.count} stickers`);
           lines.push(`  Short name: ${set.shortName}`);
         }
         return ok(lines.join("\n"));

@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { NO_TOPICS_TEXT, type TelegramService } from "../telegram-client.js";
-import { fail, messageLine, ok, READ_ONLY, requireConnection, WRITE } from "./shared.js";
+import { fail, messageLine, ok, oneLine, READ_ONLY, requireConnection, WRITE } from "./shared.js";
 
 export function registerExtraTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
@@ -143,7 +143,7 @@ export function registerExtraTools(server: McpServer, telegram: TelegramService)
             const flags = [t.pinned ? "pinned" : "", t.closed ? "closed" : ""].filter(Boolean).join(", ");
             const flagStr = flags ? ` [${flags}]` : "";
             const unread = t.unreadCount > 0 ? ` [${t.unreadCount} unread]` : "";
-            return `# ${t.title} (id: ${t.id})${flagStr}${unread}`;
+            return `# ${oneLine(t.title)} (id: ${t.id})${flagStr}${unread}`;
           })
           .join("\n");
         return ok(text || NO_TOPICS_TEXT);

@@ -14,6 +14,12 @@ Your AI will use `telegram-get-unread` to fetch chats with unread messages, then
 
 > **You:** Check my unread Telegram messages. Prioritize work chats, summarize personal chats briefly.
 
+## Chats Active in a Period
+
+> **You:** Which chats did I write or get messages in last week?
+
+The AI uses `telegram-list-chats` with `minDate` and `maxDate`, Unix timestamps in seconds. The period starts at `minDate` and ends right before `maxDate`: a message sent exactly at `maxDate` is not in it. Without `maxDate` the period lasts until now. Archived and pinned chats are included, and so are bots, marked `[bot]`. When there are too many chats for one call, the answer says that the list is not complete and how to get the rest.
+
 ## Mark as Read
 
 After catching up:

@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { TelegramService } from "../telegram-client.js";
-import { fail, ok, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
+import { fail, ok, oneLine, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
 
 export function registerReactionTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
@@ -61,7 +61,7 @@ export function registerReactionTools(server: McpServer, telegram: TelegramServi
           return ok(`No reactions on message ${messageId}`);
         }
         const lines = result.reactions.map((r) => {
-          const usersStr = r.users.length > 0 ? `: ${r.users.map((u) => u.name).join(", ")}` : "";
+          const usersStr = r.users.length > 0 ? `: ${r.users.map((u) => oneLine(u.name)).join(", ")}` : "";
           return `${r.emoji} × ${r.count}${usersStr}`;
         });
         lines.push(`\nTotal: ${result.total} reactions`);

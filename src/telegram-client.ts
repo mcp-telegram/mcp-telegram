@@ -119,6 +119,7 @@ import {
   topicReplyOptions,
   withRpcCode,
 } from "./telegram-helpers.js";
+import { oneLine } from "./tools/shared.js";
 import { STALE_PEER_RE, type UsernameLookupOutcome, UsernameLookups } from "./username-lookups.js";
 import { VERSION } from "./version.js";
 
@@ -513,10 +514,10 @@ export function formatChatFolder(f: ChatFolderDetails): string {
       : [
           `${label} (${list.length}):`,
           // One line per chat: a name with line breaks must not fake another entry
-          ...list.map((p) => `- ${p.name ? `${p.name.replace(/\s+/g, " ").trim()} ` : ""}(${p.id})`),
+          ...list.map((p) => `- ${p.name ? `${oneLine(p.name)} ` : ""}(${p.id})`),
         ];
   return [
-    `[${f.id}] ${f.emoticon ? `${f.emoticon} ` : ""}${f.title}${f.shared ? " (shared folder)" : ""}`,
+    `[${f.id}] ${f.emoticon ? `${oneLine(f.emoticon)} ` : ""}${oneLine(f.title)}${f.shared ? " (shared folder)" : ""}`,
     `Type filters: ${flags.length > 0 ? flags.join(", ") : "none"}`,
     ...peers("Pinned chats", f.pinnedPeers),
     ...peers("Included chats", f.includePeers),
@@ -572,7 +573,8 @@ function normalizeChatRef(ref: string): string {
   const plain = ref
     .normalize("NFKC")
     .replace(/[\p{Cf}\p{Mn}]/gu, "")
-    .trim();
+    // trim() leaves U+0085, a line break, in place.
+    .replace(/^[\s\u0085]+|[\s\u0085]+$/g, "");
   if (!plain) throw new Error("The chat is empty: pass a numeric ID, an @username or a chat name");
   if (/^(@?me|this)$/i.test(plain)) return "me";
   // A display name stays as typed: joiners and selectors are part of ordinary emoji.
@@ -591,7 +593,7 @@ export function joinChatText(result: JoinChatResult, target: string): string {
     return `Join request sent for ${target}. An admin has to approve it before the chat becomes available.`;
   }
   if (result.status === "already_member") return `Already a member of ${target}.`;
-  return `Joined ${result.type}: ${result.title} (ID: ${result.id})`;
+  return `Joined ${result.type}: ${oneLine(result.title)} (ID: ${result.id})`;
 }
 
 /** Tool text when list-topics finds none; a chat without Topics is the usual reason. */
@@ -3276,8 +3278,11 @@ export class TelegramService {
     // Search dialogs by display name
     const query = chatId.toLowerCase();
 
-    // Exact match first, then partial; several chats with one name are never guessed between
-    const exact = dialogs.filter((d) => d.title?.toLowerCase() === query);
+    // Exact match first, then partial; several chats with one name are never guessed between.
+    // The whole name is compared as the lists show it: copied from an answer, it has to find its own
+    // chat. A part of a name is not, or a chat that was no match before could be taken for another.
+    const shownName = (name: string) => oneLine(name).toLowerCase();
+    const exact = dialogs.filter((d) => shownName(d.title ?? "") === shownName(chatId));
     const named = exact.length > 0 ? exact : dialogs.filter((d) => d.title?.toLowerCase().includes(query));
     if (named.length === 1 && named[0].entity) {
       this.entityCache.set(chatId, named[0].entity);
@@ -3291,8 +3296,10 @@ export class TelegramService {
       return named[0].entity;
     }
     if (named.length > 1) {
-      const matches = named.map((d) => `  ${d.title} (${d.entity ? markedPeerId(d.entity) : "?"})`).join("\n");
-      throw new Error(`Multiple chats match "${chatId}". Use the numeric ID instead:\n${matches}`);
+      const matches = named
+        .map((d) => `  ${oneLine(d.title ?? "")} (${d.entity ? markedPeerId(d.entity) : "?"})`)
+        .join("\n");
+      throw new Error(`Multiple chats match "${oneLine(chatId)}". Use the numeric ID instead:\n${matches}`);
     }
 
     throw cannotFindChatError(chatId);

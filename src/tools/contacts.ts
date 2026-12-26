@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { TelegramService } from "../telegram-client.js";
-import { DESTRUCTIVE, fail, ok, READ_ONLY, requireConnection, WRITE } from "./shared.js";
+import { DESTRUCTIVE, fail, messageText, ok, oneLine, READ_ONLY, requireConnection, WRITE } from "./shared.js";
 
 export function registerContactTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
@@ -18,7 +18,10 @@ export function registerContactTools(server: McpServer, telegram: TelegramServic
       try {
         const contacts = await telegram.getContacts(limit);
         const text = contacts
-          .map((c) => `P ${c.name}${c.username ? ` (@${c.username})` : ""} (${c.id})${c.phone ? ` +${c.phone}` : ""}`)
+          .map(
+            (c) =>
+              `P ${oneLine(c.name)}${c.username ? ` (@${c.username})` : ""} (${c.id})${c.phone ? ` +${c.phone}` : ""}`,
+          )
           .join("\n");
         return ok(text || "No contacts");
       } catch (e) {
@@ -42,18 +45,18 @@ export function registerContactTools(server: McpServer, telegram: TelegramServic
       try {
         const profile = await telegram.getProfile(userId);
         const lines = [
-          `Name: ${profile.name}`,
+          `Name: ${oneLine(profile.name)}`,
           `ID: ${profile.id}`,
           ...(profile.username ? [`Username: @${profile.username}`] : []),
           ...(profile.phone ? [`Phone: +${profile.phone}`] : []),
-          ...(profile.bio ? [`Bio: ${profile.bio}`] : []),
+          ...(profile.bio ? [`Bio: ${messageText(profile.bio)}`] : []),
           `Photo: ${profile.photo ? "yes" : "no"}`,
           ...(profile.premium ? ["Premium: yes"] : []),
           ...(profile.lastSeen ? [`Last seen: ${profile.lastSeen}`] : []),
           ...(profile.birthday ? [`Birthday: ${profile.birthday}`] : []),
           ...(profile.commonChatsCount ? [`Common chats: ${profile.commonChatsCount}`] : []),
           ...(profile.personalChannelId ? [`Personal channel ID: ${profile.personalChannelId}`] : []),
-          ...(profile.businessLocation ? [`Business location: ${profile.businessLocation}`] : []),
+          ...(profile.businessLocation ? [`Business location: ${messageText(profile.businessLocation)}`] : []),
           ...(profile.businessWorkHours ? [`Business hours timezone: ${profile.businessWorkHours}`] : []),
         ];
         return ok(lines.join("\n"));
@@ -85,8 +88,9 @@ export function registerContactTools(server: McpServer, telegram: TelegramServic
             const tag = r.isBot ? "[bot]" : "[user]";
             const username = r.username ? ` @${r.username}` : "";
             const unread = r.unreadCount > 0 ? ` [${r.unreadCount} unread]` : "";
-            const preview = r.lastMessage ? `\n  > ${r.lastMessage.slice(0, 100)}` : "";
-            return `${tag} ${r.name}${username} (${r.id})${unread}${preview}`;
+            // The message of a stranger: on one line, or it could fake another request.
+            const preview = r.lastMessage ? `\n  > ${oneLine(r.lastMessage).slice(0, 100)}` : "";
+            return `${tag} ${oneLine(r.name)}${username} (${r.id})${unread}${preview}`;
           })
           .join("\n");
         return ok(text);
@@ -139,7 +143,9 @@ export function registerContactTools(server: McpServer, telegram: TelegramServic
 
       try {
         const { id, previousName } = await telegram.renameContact(userId, firstName, lastName);
-        return ok(`Contact ${id} renamed: "${previousName}" -> "${[firstName, lastName].filter(Boolean).join(" ")}"`);
+        return ok(
+          `Contact ${id} renamed: "${oneLine(previousName)}" -> "${[firstName, lastName].filter(Boolean).join(" ")}"`,
+        );
       } catch (e) {
         return fail(e);
       }

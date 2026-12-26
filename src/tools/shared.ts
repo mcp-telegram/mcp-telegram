@@ -42,7 +42,11 @@ export function messageText(text: string): string {
   return text.replace(/\r\n?|[\u0085\u2028\u2029]/g, "\n").replace(/\n/g, "\n  ");
 }
 
-/** A name chosen by another user (sender, chat title): kept on one line. */
+/**
+ * A name or label chosen by another user (sender, chat, topic, folder, sticker set): kept on one
+ * line, so that it cannot start an entry of its own in a list. Text of several lines goes through
+ * messageText instead. listed-names.test.ts holds the lists to it.
+ */
 export function oneLine(text: string): string {
   return text.replace(/[\s\u0085]+/g, " ").trim();
 }

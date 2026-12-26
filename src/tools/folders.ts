@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { formatEditFolderResult, type TelegramService } from "../telegram-client.js";
-import { fail, ok, READ_ONLY, requireConnection, WRITE } from "./shared.js";
+import { fail, ok, oneLine, READ_ONLY, requireConnection, WRITE } from "./shared.js";
 
 export function registerFolderTools(server: McpServer, telegram: TelegramService) {
   server.registerTool(
@@ -221,7 +221,7 @@ export function registerFolderTools(server: McpServer, telegram: TelegramService
       try {
         const suggestions = await telegram.getSuggestedFolders();
         if (!suggestions.length) return ok("No folder suggestions available");
-        return ok(suggestions.map((s) => `${s.emoticon ? `${s.emoticon} ` : ""}${s.title}`).join("\n"));
+        return ok(suggestions.map((s) => `${s.emoticon ? `${s.emoticon} ` : ""}${oneLine(s.title)}`).join("\n"));
       } catch (e) {
         return fail(e);
       }

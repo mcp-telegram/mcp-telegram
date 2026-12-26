@@ -203,6 +203,46 @@ describe("the spelling of a reference does not turn it into a display name", () 
     }
   });
 
+  it("a name copied from a list finds its own chat, whatever spaces are in it", async () => {
+    // The lists show "Sales team"; "Sales team (backup)" is another chat, and the only one with
+    // exactly these characters in its name.
+    const similar = new Api.User({ id: bigInt(11), accessHash: bigInt(1), firstName: "Sales team (backup)" });
+    for (const title of ["Sales\u00a0team", "Sales  team", "Sales\u3000team", "Sales\nteam"]) {
+      const { service } = setup(named(title), { "contacts.ResolveUsername": notOccupied }, [similar]);
+      assert.strictEqual(String((await service.resolveChat("Sales team")).id), `${FAKE}`, JSON.stringify(title));
+    }
+  });
+
+  it("unusual spaces do not turn a similar chat into a match", async () => {
+    // The chat asked for may be below the first page of dialogs.
+    for (const [title, ref] of [
+      ["Sales\u00a0team backup", "Sales team"],
+      ["Sales team backup", "Sales\u0085team"],
+      ["Sales team backup", "\u0085Sales team"],
+      ["Sales team backup", "Sales  team"],
+    ]) {
+      const { service } = setup(named(title), { "contacts.ResolveUsername": notOccupied });
+      await assert.rejects(service.resolveChat(ref), /Cannot find chat/, JSON.stringify([title, ref]));
+    }
+  });
+
+  it("a line separator around an address or alone is not a part of a name", async () => {
+    for (const ref of ["\u0085", " \u0085 "]) {
+      const { service } = setup(named("Bob"), { "contacts.ResolveUsername": notOccupied });
+      await assert.rejects(service.resolveChat(ref), /chat is empty/, JSON.stringify(ref));
+    }
+    const { service } = setup(named("@ann_chat"), { "contacts.ResolveUsername": notOccupied });
+    await assert.rejects(service.resolveChat("\u0085@ann_chat"), /Cannot find chat/);
+  });
+
+  it("the choice between chats of one name has a line for each", async () => {
+    const twin = new Api.User({ id: bigInt(11), accessHash: bigInt(1), firstName: "Bob\n  Bank (12)" });
+    const { service } = setup(named("Bob\n  Bank (12)"), { "contacts.ResolveUsername": notOccupied }, [twin]);
+    for (const ref of ["Bob", "Bob\n  Bank (12)"]) {
+      await assert.rejects(service.resolveChat(ref), (e: Error) => e.message.split("\n").length === 3);
+    }
+  });
+
   it("two chats with the same name are ambiguous", async () => {
     const twin = new Api.User({ id: bigInt(11), accessHash: bigInt(1), firstName: "Bob Smith" });
     const { service } = setup(named("Bob Smith"), { "contacts.ResolveUsername": notOccupied }, [twin]);

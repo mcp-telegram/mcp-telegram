@@ -3,7 +3,17 @@ import { z } from "zod";
 import type { PeriodChats } from "../period-chats.js";
 import { joinChatText, missingChatDetails, type TelegramService } from "../telegram-client.js";
 import { checkReadablePath } from "./file-access.js";
-import { DESTRUCTIVE, fail, ok, oneLine, READ_ONLY, requireConnection, sanitize, WRITE } from "./shared.js";
+import {
+  DESTRUCTIVE,
+  fail,
+  messageText,
+  ok,
+  oneLine,
+  READ_ONLY,
+  requireConnection,
+  sanitize,
+  WRITE,
+} from "./shared.js";
 
 function chatLine(d: {
   id: string;
@@ -124,7 +134,7 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
         const text = results
           .map(
             (c) =>
-              `${c.type === "group" ? "G" : c.type === "channel" ? "C" : "P"} ${c.name}${c.username ? ` (@${c.username})` : ""} (${c.id})${c.membersCount ? ` [${c.membersCount} members]` : ""}${c.description ? ` — ${c.description.split("\n")[0].slice(0, 100)}` : ""}`,
+              `${c.type === "group" ? "G" : c.type === "channel" ? "C" : "P"} ${oneLine(c.name)}${c.username ? ` (@${c.username})` : ""} (${c.id})${c.membersCount ? ` [${c.membersCount} members]` : ""}${c.description ? ` — ${oneLine(c.description.split(/[\n\r\u0085\u2028\u2029]/)[0]).slice(0, 100)}` : ""}`,
           )
           .join("\n");
         return ok(text || "No results");
@@ -149,12 +159,12 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
       try {
         const info = await telegram.getChatInfo(chatId);
         const lines = [
-          `Name: ${info.name}`,
+          `Name: ${oneLine(info.name)}`,
           `ID: ${info.id}`,
           `Type: ${info.type}`,
           ...(info.forum ? ["Forum: yes"] : []),
           ...(info.username ? [`Username: @${info.username}`] : []),
-          ...(info.description ? [`Description: ${info.description}`] : []),
+          ...(info.description ? [`Description: ${messageText(info.description)}`] : []),
           ...(info.membersCount != null ? [`Members: ${info.membersCount}`] : []),
           ...missingChatDetails(info),
         ];
@@ -184,7 +194,7 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
         const text = members
           .map((m) => {
             const role = m.role !== "member" ? ` [${m.role}]` : "";
-            return `${m.name}${m.username ? ` (@${m.username})` : ""} (${m.id})${role}`;
+            return `${oneLine(m.name)}${m.username ? ` (@${m.username})` : ""} (${m.id})${role}`;
           })
           .join("\n");
         return ok(text || "No members found");
@@ -210,7 +220,7 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
 
       try {
         const result = await telegram.getMyRole(chatId);
-        return ok(`Role: ${result.role}\nChat: ${result.chatName} (${result.chatId})`);
+        return ok(`Role: ${result.role}\nChat: ${oneLine(result.chatName)} (${result.chatId})`);
       } catch (e) {
         return fail(e);
       }
@@ -541,8 +551,8 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
         const events = await telegram.getAdminLog(chatId, limit, q);
         const text = events
           .map((e) => {
-            const details = e.details ? ` — ${e.details}` : "";
-            return `[#${e.id}] [${e.date}] ${e.userName}: ${e.action}${details}`;
+            const details = e.details ? ` — ${oneLine(e.details)}` : "";
+            return `[#${e.id}] [${e.date}] ${oneLine(e.userName)}: ${e.action}${details}`;
           })
           .join("\n");
         return ok(text || "No admin log events");

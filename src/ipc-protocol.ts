@@ -1,3 +1,5 @@
+import { StringDecoder } from "node:string_decoder";
+
 /** MCP SDK internal tool registry — field name "handler" confirmed in SDK v1.29.0 */
 export type McpRegisteredTool = {
   handler: (args: Record<string, unknown>, extra: Record<string, unknown>) => Promise<unknown>;
@@ -76,6 +78,20 @@ export function parseMessages(buf: string): { messages: IpcMessage[]; remaining:
     }
   }
   return { messages, remaining };
+}
+
+/**
+ * Reads the messages of one connection from its chunks. A chunk may end in the middle of a message,
+ * and in the middle of a character too, so the decoder is kept from chunk to chunk.
+ */
+export function createMessageReader(): (chunk: Buffer | string) => IpcMessage[] {
+  const decoder = new StringDecoder("utf8");
+  let buf = "";
+  return (chunk) => {
+    const { messages, remaining } = parseMessages(buf + decoder.write(chunk));
+    buf = remaining;
+    return messages;
+  };
 }
 
 function isIpcMessage(m: Partial<IpcMessage>): m is IpcMessage {

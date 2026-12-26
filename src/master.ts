@@ -3,13 +3,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { GlobalLock } from "./global-lock.js";
 import {
+  createMessageReader,
   encodeMessage,
   type IpcLoginStart,
   type IpcMessage,
   type IpcToolRequest,
   type IpcToolResponse,
   type McpServerInternal,
-  parseMessages,
 } from "./ipc-protocol.js";
 import { releaseLock, releaseSocket, socketPath } from "./lock.js";
 import { TelegramService } from "./telegram-client.js";
@@ -88,7 +88,7 @@ export function handleClient(
   opts: HandleClientOptions = {},
 ) {
   const toolCallTimeoutMs = opts.toolCallTimeoutMs ?? TOOL_CALL_TIMEOUT_MS;
-  let buf = "";
+  const read = createMessageReader();
   let processing = false;
   const queue: Array<{ msg: IpcMessage; signal: AbortSignal; cancelled: AbortSignal }> = [];
   // Tool calls of this client that are queued or running, by request id.
@@ -116,11 +116,8 @@ export function handleClient(
   }
 
   socket.on("data", (chunk) => {
-    buf += chunk.toString("utf-8");
-    const { messages, remaining } = parseMessages(buf);
-    buf = remaining;
     const signalMs = Math.floor(toolCallTimeoutMs * TOOL_SIGNAL_SHARE);
-    for (const msg of messages) {
+    for (const msg of read(chunk)) {
       if (msg.type === "tool_cancel") {
         // At once, not in turn: the call it cancels is ahead of it in the queue.
         calls.get(msg.id)?.abort();

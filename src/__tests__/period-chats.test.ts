@@ -441,12 +441,14 @@ describe("chats with messages in a period", () => {
   });
 
   it("shows a note to oneself as written by the owner, not by a stranger", async () => {
-    const saved: Chat[] = [{ n: 1, kind: "self", dates: [T0 + 500, T0 + 150] }];
-    const { telegram } = serve(saved);
-    const { chats: found } = await telegram.getChatsInPeriod(period);
-    assert.deepStrictEqual([found[0].last.kind, found[0].isContact], ["outgoing", true]);
-    const strangers = await telegram.getChatsInPeriod({ ...period, filterType: "contact_requests" });
-    assert.deepStrictEqual(strangers.chats, []);
+    // The note comes from the history of the chat in one case, from the chat list in the other.
+    for (const dates of [[T0 + 500, T0 + 150], [T0 + 150]]) {
+      const { telegram } = serve([{ n: 1, kind: "self", dates }]);
+      const { chats: found } = await telegram.getChatsInPeriod(period);
+      assert.deepStrictEqual([found[0].last.kind, found[0].isContact], ["outgoing", true]);
+      const strangers = await telegram.getChatsInPeriod({ ...period, filterType: "contact_requests" });
+      assert.deepStrictEqual(strangers.chats, []);
+    }
   });
 
   describe("out of time", () => {
@@ -520,7 +522,7 @@ describe("chats with messages in a period", () => {
               isOver = true;
             });
             // Timers go in the order they are due, however slow the machine: the pause is not over yet.
-            while (requests.length < 4) await delay(1);
+            for (let i = 0; i < 5000 && requests.length < 4 && !isOver; i++) await delay(1);
             await delay(RETRY_MS / 2);
             assert.ok(isOver, "must not wait for the pause to end");
             const cut = await reading;

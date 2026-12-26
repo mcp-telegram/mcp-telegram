@@ -257,12 +257,13 @@ export async function findPeriodChats(invoke: PeriodInvoke, options: PeriodOptio
   // At least one chat a call, or the next one would start from the same place.
   const limit = Math.max(1, options.limit);
   const found: PeriodChats = { chats: [], checked: 0, unreadable: [] };
-  const timer = AbortSignal.timeout(options.timeMs ?? PERIOD_TIME_MAX_MS);
-  const stop = options.signal ? AbortSignal.any([options.signal, timer]) : timer;
+  const late = new AbortController();
+  const stop = options.signal ? AbortSignal.any([options.signal, late.signal]) : late.signal;
   const ask: Ask = (request) => untilStopped(invoke(request, stop), stop);
   let asked = 0;
   let askedDate: number | undefined;
   let reached: number | undefined;
+  const timer = setTimeout(() => late.abort(), options.timeMs ?? PERIOD_TIME_MAX_MS);
   try {
     for await (const entry of chatsByDate(ask, start)) {
       if (entry === "cut off") {
@@ -326,6 +327,8 @@ export async function findPeriodChats(invoke: PeriodInvoke, options: PeriodOptio
     // Still in the second the call began with: the next one would end here too.
     else if (reached === start) found.cutOff = true;
     else found.next = { offsetDate: reached, reason: "requests" };
+  } finally {
+    clearTimeout(timer);
   }
   return found;
 }

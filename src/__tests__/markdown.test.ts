@@ -96,12 +96,104 @@ describe("Markdown messages", () => {
         "[x](https://a.org/a\\(b\\)) [y](https://a.org/a\\)b)",
         ["x y", ["TextUrl", "x", "https://a.org/a(b)"], ["TextUrl", "y", "https://a.org/a)b"]],
       ],
+      [
+        "[file](https://a.org/user\\_guide.pdf) [q](https://a.org/i?f\\[s\\]=1\\&g=\\*\\~\\-\\#x)",
+        [
+          "file q",
+          ["TextUrl", "file", "https://a.org/user_guide.pdf"],
+          ["TextUrl", "q", "https://a.org/i?f[s]=1&g=*~-#x"],
+        ],
+      ],
+      ["[a ` b](https://a.org)", ["a ` b", ["TextUrl", "a ` b", "https://a.org"]]],
+      ["[a`]`](https://a.org)", ["a]", ["TextUrl", "a]", "https://a.org"], ["Code", "]"]]],
+      ["in [0, 1) `[x](https://a.org)`", ["in [0, 1) [x](https://a.org)", ["Code", "[x](https://a.org)"]]],
+      // A backtick in an address does not open code: the example after it stays one.
+      [
+        "[x](https://a.org/?q=`) as `[Ann](tg://user?id=1)`",
+        ["x as [Ann](tg://user?id=1)", ["TextUrl", "x", "https://a.org/?q=`"], ["Code", "[Ann](tg://user?id=1)"]],
+      ],
+      [
+        "[x](https://a.org/?q=`) [`y]`](https://b.org)",
+        ["x y]", ["TextUrl", "x", "https://a.org/?q=`"], ["Code", "y]"], ["TextUrl", "y]", "https://b.org"]],
+      ],
+      ["[x](https://a.org/`a(b`)c)", ["x", ["TextUrl", "x", "https://a.org/`a(b`)c"]]],
+      [
+        "https://a.org/\\`. `[Ann](tg://user?id=1)`",
+        ["https://a.org/\\`. [Ann](tg://user?id=1)", ["Code", "[Ann](tg://user?id=1)"]],
+      ],
+      [
+        "`a\n\u00a0\nb` as `[Ann](tg://user?id=1)`",
+        ["a\n\u00a0\nb as [Ann](tg://user?id=1)", ["Code", "a\n\u00a0\nb"], ["Code", "[Ann](tg://user?id=1)"]],
+      ],
+      [
+        "**1** [\n\n**2** `](https://a.org)`",
+        ["1 [\n\n2 ](https://a.org)", ["Bold", "1"], ["Bold", "2"], ["Code", "](https://a.org)"]],
+      ],
+      ["[x](https://a.org (see\n\n**c** and) more)", ["[x](https://a.org (see\n\nc and) more)", ["Bold", "c"]]],
+      // Of a link that is not sure nothing is taken for markup.
+      ...[
+        "[x](a.org\\path?c=[Ann](tg://user\\?id\\=1))",
+        "[x](https://a.org/a\\b?c=[Ann Lee](tg://user\\?id\\=1))",
+        "[x](https://a.org/a\\b?c=[Write to me](mailto:a@b.co))",
+        "[x](https://a.org/a b?c=[Ann](tg://user?id=1))",
+        `[x](https://a.org/${"a".repeat(4096)}?c=[Ann](tg://user?id=1))`,
+        "[x](mailto:a b?c=__d__)",
+        '[x](a.org "By [Ann](tg://user?id=1)")',
+        '[x]( https://a.org "By [Ann](tg://user?id=1)")',
+        '![](https://a.org/b.svg "By [Ann](tg://user?id=1)")',
+        "![](https://a.org/b?text=[Ann](tg://user?id=1))",
+        "[Ann](tg://user\\?id\\=1)",
+        "[docs](docs\\.a\\.org)",
+        "[x](https://a.org\\@b.org/c)",
+        "[x](https://a.org\\:80@b.org/c)",
+        "[x](a.org:x\\@b.org/c)",
+        "[x](https://a.org\\&b.org/c)",
+        "[x](https:///a.org\\@b.org/c)",
+        "[x](https://\\/a.org\\@b.org/c)",
+        '[x](https://a.org "Step 1) [docs](docs\\.a\\.org)")',
+        '[x](<https://a.org> "See [docs](b\\.org)")',
+      ].map((unsure): Case => [`${unsure} [y](https://b.org)`, [`${unsure} y`, ["TextUrl", "y", "https://b.org"]]]),
+      [
+        "[See [x](https://a.org/a\\b~__init__.py)](https://b.org) `c`",
+        [
+          "See [x](https://a.org/a\\b~__init__.py) c",
+          ["TextUrl", "See [x](https://a.org/a\\b~__init__.py)", "https://b.org"],
+          ["Code", "c"],
+        ],
+      ],
+      [
+        "**1** [\n`a\n\u00a0\nb` **2** `](https://a.org)`",
+        [
+          "1 [\na\n\u00a0\nb 2 ](https://a.org)",
+          ["Bold", "1"],
+          ["Code", "a\n\u00a0\nb"],
+          ["Bold", "2"],
+          ["Code", "](https://a.org)"],
+        ],
+      ],
+      [
+        "**1** [`a\n\u00a0\n](https://a.org)`",
+        ["1 [a\n\u00a0\n](https://a.org)", ["Bold", "1"], ["Code", "a\n\u00a0\n](https://a.org)"]],
+      ],
+      ["[See `a\n\u00a0\nb`](tg://user?id=1)", ["[See a\n\u00a0\nb](tg://user?id=1)", ["Code", "a\n\u00a0\nb"]]],
+      [
+        "[**x**](https://a.org/a\\b?c=[Ann](tg://user?id=1)&d=__e__) [y](https://b.org)",
+        ["[**x**](https://a.org/a\\b?c=[Ann](tg://user?id=1)&d=__e__) y", ["TextUrl", "y", "https://b.org"]],
+      ],
+      [
+        "[x](https://my\\-a\\.org\\:80/\\@b) [y](https://a.org\\/\\@b)",
+        ["x y", ["TextUrl", "x", "https://my-a.org:80/@b"], ["TextUrl", "y", "https://a.org/@b"]],
+      ],
+      ["[x](https://me@a.org/b\\(c\\))", ["x", ["TextUrl", "x", "https://me@a.org/b(c)"]]],
+      ["[x](https://me@a.org/b)", ["x", ["TextUrl", "x", "https://me@a.org/b"]]],
+      ["[x](https://उदाहरण.भारत/a\\_b)", ["x", ["TextUrl", "x", "https://उदाहरण.भारत/a_b"]]],
       ["[bob](tg://resolve?domain=bob)", ["bob", ["TextUrl", "bob", "tg://resolve?domain=bob"]]],
       ["[Ann](tg://user?id=123)", ["Ann", ["TextUrl", "Ann", "tg://user?id=123"]]],
     ],
     "mail links send the address": [
       ["[us](mailto:a@b.co?subject=Order%20(3)&body=x) now", ["a@b.co now"]],
       ["[a@b.co.uk](mailto:a@b.co)", ["a@b.co"]],
+      ["[us](mailto:a\\_b@c.co)", ["a_b@c.co"]],
       ["[us](mailto:a%2Bb@c.co) [bad](mailto:%zz@c.co)", ["a+b@c.co %zz@c.co"]],
       ["[us](mailto:hello) [us](mailto:%20)", ["[us](mailto:hello) [us](mailto:%20)"]],
       ["[**Mail** us](mailto:a@b.co)", ["Mail us (a@b.co)", ["Bold", "Mail"]]],
@@ -127,9 +219,28 @@ describe("Markdown messages", () => {
       "**a ** b",
       "2** and 3**",
       "[a\n\nb](https://a.org)",
+      "[a\n\u00a0\nb](https://a.org)",
+      "[a\\\n\nb](https://a.org)",
       "```no end",
       "`no end",
-      `[x](https://a.org/${"a".repeat(4096)})`,
+      `[x](${"https://a.org/".padEnd(4097, "a")})`,
+      // Is the backtick a part of the label, or does it open code?
+      "[a ` b](https://a.org) **as** `[Ann](tg://user?id=1)`",
+      "[how `](https://a.org)` **works**](https://b.org)",
+      "[how `](https://a.org)` **works**",
+      "[how `](https://a.org)` **works**\n```js\nlet a;\n```",
+      // Does the code end the link, or the link the code?
+      '[x](https://a.org "Got `)`") **as** `[Ann](tg://user?id=1)`',
+      "[x](https://a.org add `)`. **As** `[Ann](tg://user?id=1)`",
+      "In [x](https://a.org not \\` but `)`. **As** `[Ann](tg://user?id=1)`",
+      '[x](https://a.org "Not \\` but `)`") **as** `[Ann](tg://user?id=1)`',
+      "[x](https://a.org/a\\b \\\\`)`. **As** `c`",
+      '[x](https://a.org "Use `a`") **as** `c`',
+      "[x](https://a.org [y](https://a.org/?q=`) or `)`. **As** `[Ann](tg://user?id=1)`",
+      "[See [x](https://a.org/a\\b?q=`) and `c`](https://b.org)",
+      "[a [x](https://a.org/\n\u00a0\nb)](mailto:a@b.co)",
+      // Browsers read a backslash as a slash: the link would lead elsewhere, and only its label is seen.
+      "[x](https://a.org/a\\b) [x](https://a.org/a\\\\b) [x](https://a.org/a\\\\_b)",
       "****",
       "C:\\dir\\x C:\\logs\\*.csv C:\\logs\\_old\\a.csv \\[a+b\\] \\*x\\*",
       "|Name|Email|Role|\n|---|---|---|\n|Ann||Dev|\n|Bob||QA|",
@@ -186,6 +297,8 @@ describe("Markdown messages", () => {
       "```a\n",
       "```a\nb```\n",
       "`a``b ",
+      "[`](a)` ",
+      "`\n\n``\n\n",
       "|a|\n|-|\n",
       "https://a.org/_ ",
     ].map((s) => s.repeat(n));
@@ -196,11 +309,30 @@ describe("Markdown messages", () => {
       `${"[a](mailto:".repeat(n)} ${")".repeat(n)}`,
       `${"[".repeat(n)}\n\n${"](https://a.org)".repeat(n)}`,
     );
+    const nested = `${"[a](".repeat(400)}${"\\_".repeat(1000)}${")".repeat(400)}`;
+    sources.push(
+      ...[nested, nested.replaceAll("(", "(https://a.org/"), nested.replaceAll("a", " ")].map((s) => s.repeat(25)),
+    );
+    // Runs of all lengths: each one is looked for up to the end.
+    const runs = Array.from({ length: 400 }, (_, i) => "`".repeat(i + 3)).join(" ");
+    sources.push(
+      ["\\`", runs, "\\`", "`a".repeat(n * 10)].join(" "),
+      ["```", `${"`".repeat(n * 5)}x`, "```"].join("\n"),
+    );
+    sources.push(`${"[](a.co)".repeat(n * 5)}я`);
+    sources.push("[".repeat(n * 10) + "](\\.".repeat(n * 10) + ")".repeat(n * 10));
+    const fence = "`".repeat(n);
+    sources.push(`${fence}\n${"x\n".repeat(n * 4)}${fence}`);
     for (const source of sources) {
       const started = performance.now();
       safeMarkdownParser.parse(source);
       assert.ok(performance.now() - started < 1500, source.slice(0, 9));
     }
+  });
+
+  it("takes an address as long as a message", () => {
+    const url = "https://a.org/".padEnd(4096, "a");
+    assert.deepStrictEqual(parse(`[x](${url})`), ["x", ["TextUrl", "x", url]]);
   });
 
   it("counts in UTF-16 units, and tells equal words apart", () => {

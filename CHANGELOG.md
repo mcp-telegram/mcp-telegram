@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.59.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.58.0...v1.59.0) (2026-12-28)
+
+
+### Added
+
+* uploaded images can go as photos ([#219](https://github.com/mcp-telegram/mcp-telegram/issues/219)) ([2c5aad5](https://github.com/mcp-telegram/mcp-telegram/commit/2c5aad518be2b1b1c40844048f7bf9f52b991666))
+
+
+### Fixed
+
+* a clear answer when a chat has no message links ([#217](https://github.com/mcp-telegram/mcp-telegram/issues/217)) ([10691cf](https://github.com/mcp-telegram/mcp-telegram/commit/10691cfe9726283bdbbd3828c5b89b474b8a8b0e))
+
 ## [1.58.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.57.3...v1.58.0) (2026-12-28)
 
 

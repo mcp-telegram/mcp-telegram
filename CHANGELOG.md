@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.58.0](https://github.com/mcp-telegram/mcp-telegram/compare/v1.57.3...v1.58.0) (2026-12-28)
+
+
+### Added
+
+* poll options have IDs, hidden results are not shown as zeros ([#215](https://github.com/mcp-telegram/mcp-telegram/issues/215)) ([045bd89](https://github.com/mcp-telegram/mcp-telegram/commit/045bd8967eee43110b2e7ff3ee47880ac7f5015f))
+
 ## [1.57.3](https://github.com/mcp-telegram/mcp-telegram/compare/v1.57.2...v1.57.3) (2026-12-27)
 
 

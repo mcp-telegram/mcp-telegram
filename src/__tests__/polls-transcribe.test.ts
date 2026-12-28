@@ -435,17 +435,141 @@ describe("poll options are the poll's own bytes, not positions", () => {
     assert.strictEqual(invocations.length, 0);
   });
 
-  it("filters voters by the answer's option bytes", async () => {
+  const noVotes = new Api.messages.VotesList({ count: 0, votes: [], chats: [], users: [] } as never);
+  const answer = (text: string, option: number) =>
+    new Api.PollAnswer({ text: new Api.TextWithEntities({ text, entities: [] }), option: Buffer.from([option]) });
+  const pollOf = (answers: Api.PollAnswer[], publicVoters = true) =>
+    new Api.Poll({
+      id: bigInt(7),
+      question: new Api.TextWithEntities({ text: "Pick", entities: [] }),
+      answers,
+      publicVoters,
+      hash: bigInt(0),
+    } as ConstructorParameters<typeof Api.Poll>[0]);
+  const empty = new Api.Updates({ updates: [], users: [], chats: [], date: 0, seq: 0 });
+  const vote = async (poll: Api.Poll, indexes: number[], ids?: string[]) => {
     const invocations: unknown[] = [];
-    const votes = new Api.messages.VotesList({ count: 0, votes: [], chats: [], users: [] } as never);
     const service = makeService(
       invocations,
-      () => votes,
-      () => [pollMessage(shuffled)],
+      () => empty,
+      () => [pollMessage(poll)],
     );
-    await service.getPollVoters("@chat", 42, { optionIndex: 1 });
-    const req = invocations.at(-1) as { option: Buffer };
-    assert.strictEqual(Buffer.from(req.option).toString("hex"), "00");
+    const result = await service.sendPollVote("@chat", 42, indexes, ids).catch((e: Error) => e);
+    const sent = (invocations.at(-1) as { options?: Buffer[] } | undefined)?.options;
+    return { result, sent: sent?.map((o) => Buffer.from(o).toString("hex")) };
+  };
+
+  it("get-poll-results names each option by the ID a vote takes", () => {
+    assert.deepStrictEqual(
+      summarizePoll(shuffled).options.map((o) => [o.index, o.id, o.text]),
+      [
+        [0, "01", "B"],
+        [1, "00", "A"],
+      ],
+    );
+  });
+
+  it("a vote by ID goes to the answer that was read, though its position has changed", async () => {
+    // Read as [A, B, C]; then A was deleted, so position 1 is C now.
+    const now = pollOf([answer("B", 1), answer("C", 2)]);
+    const byId = await vote(now, [1], ["01"]);
+    assert.deepStrictEqual(byId.sent, ["01"]);
+    assert.deepStrictEqual((byId.result as { chosenLabels: string[] }).chosenLabels, ["B"]);
+    assert.deepStrictEqual((await vote(now, [1])).sent, ["02"]);
+    // The position itself may be gone.
+    assert.deepStrictEqual((await vote(now, [2, 0], ["02", "01"])).sent, ["02", "01"]);
+  });
+
+  it("an ID is matched whatever its letter case", async () => {
+    assert.deepStrictEqual((await vote(pollOf([answer("K", 0xab)]), [0], ["AB"])).sent, ["ab"]);
+  });
+
+  it("does not vote for an option that is gone, nor when the two lists differ in length", async () => {
+    const gone = await vote(pollOf([answer("B", 1)]), [0], ["00"]);
+    assert.match((gone.result as Error).message, /no option with ID 00/);
+    assert.strictEqual(gone.sent, undefined);
+    // An empty list of options retracts the vote.
+    for (const [indexes, ids] of [
+      [[], ["01"]],
+      [[0], []],
+      [[0, 1], ["01"]],
+    ] as [number[], string[]][]) {
+      const { result, sent } = await vote(shuffled, indexes, ids);
+      assert.match((result as Error).message, /same options as optionIndexes/);
+      assert.strictEqual(sent, undefined);
+    }
+    assert.deepStrictEqual((await vote(shuffled, [], [])).sent, []);
+  });
+
+  it("filters voters by the answer's option bytes, by ID first", async () => {
+    const poll = pollOf([answer("B", 1), answer("A", 0)]);
+    for (const [filter, option] of [
+      [{ optionIndex: 1 }, "00"],
+      [{ optionId: "01" }, "01"],
+      [{ optionIndex: 1, optionId: "01" }, "01"],
+      [{}, undefined],
+    ] as const) {
+      const invocations: unknown[] = [];
+      const service = makeService(
+        invocations,
+        () => noVotes,
+        () => [pollMessage(poll)],
+      );
+      await service.getPollVoters("@chat", 42, filter);
+      const sent = (invocations.at(-1) as { option?: Buffer }).option;
+      assert.strictEqual(sent && Buffer.from(sent).toString("hex"), option);
+    }
+  });
+
+  it("says what each voter chose, in words", async () => {
+    const poll = pollOf([answer("Yes", 0x30), answer("No", 0x31)]);
+    const peer = new Api.PeerUser({ userId: bigInt(5) });
+    const list = new Api.messages.VotesList({
+      count: 4,
+      votes: [
+        new Api.MessagePeerVote({ peer, option: Buffer.from([0x31]), date: 1 }),
+        new Api.MessagePeerVoteMultiple({ peer, options: [Buffer.from([0x30]), Buffer.from([0x31])], date: 2 }),
+        // An option deleted since: only its ID is left.
+        new Api.MessagePeerVote({ peer, option: Buffer.from([0x39]), date: 3 }),
+        new Api.MessagePeerVoteInputOption({ peer, date: 4 }),
+      ],
+      nextOffset: null,
+      chats: [],
+      users: [],
+    } as never);
+    const read = async (filter: { optionId?: string }) => {
+      const service = makeService(
+        [],
+        () => list,
+        () => [pollMessage(poll)],
+      );
+      const page = await service.getPollVoters("@chat", 42, filter);
+      // Deserialized, an absent offset is null, and the tool takes only a string back.
+      assert.strictEqual(page.nextOffset, undefined);
+      return page.voters.map((v) => [v.options, v.optionLabels]);
+    };
+    const all = [
+      [["31"], ["No"]],
+      [
+        ["30", "31"],
+        ["Yes", "No"],
+      ],
+      [["39"], ["39"]],
+    ];
+    assert.deepStrictEqual(await read({}), [...all, [[], []]]);
+    // Asked about one option, Telegram leaves it out of the votes.
+    assert.deepStrictEqual(await read({ optionId: "30" }), [...all, [["30"], ["Yes"]]]);
+  });
+
+  it("says that a poll is anonymous instead of passing on MSG_ID_INVALID", async () => {
+    const invocations: unknown[] = [];
+    const service = makeService(
+      invocations,
+      () => noVotes,
+      () => [pollMessage(pollOf([answer("A", 0)], false))],
+    );
+    await assert.rejects(service.getPollVoters("@chat", 42), /poll is anonymous/);
+    assert.strictEqual(invocations.length, 0);
   });
 });
 
@@ -460,6 +584,42 @@ describe("hidden poll results", () => {
     const summary = summarizePoll(poll, results);
     assert.strictEqual(summary.resultsHidden, true);
     assert.strictEqual(summary.options[0].chosen, true);
+  });
+
+  it("a total without per-option counts is not a poll where everyone got zero", () => {
+    // What the server sends to someone who has not voted: 618,953 votes, no counts.
+    const results = new Api.PollResults({ totalVoters: 618_953 });
+    const open = summarizePoll(makePoll({ quiz: true }), results);
+    assert.strictEqual(open.resultsHidden, true);
+    assert.strictEqual(open.resultsHiddenReason, "until_voted");
+    assert.strictEqual(open.totalVoters, 618_953);
+    assert.deepStrictEqual(
+      open.options.map((o) => o.correct),
+      [undefined, undefined],
+    );
+    const closed = summarizePoll(makePoll({ closed: true }), results);
+    assert.strictEqual(closed.resultsHidden, true);
+    assert.strictEqual(closed.resultsHiddenReason, undefined);
+    // Nobody has voted yet: nothing is withheld.
+    const none = summarizePoll(makePoll({}), new Api.PollResults({ totalVoters: 0 }));
+    assert.strictEqual(none.resultsHidden, undefined);
+  });
+
+  it("a quiz tells which answers are wrong only when the right one is known", () => {
+    const quiz = makePoll({ quiz: true });
+    const correct = (results?: Api.PollResults) => summarizePoll(quiz, results).options.map((o) => o.correct);
+    const unknown = [undefined, undefined];
+    assert.deepStrictEqual(correct(), unknown);
+    assert.deepStrictEqual(correct(new Api.PollResults({ totalVoters: 0 })), unknown);
+    // Counts without the key: a deserialized flag that was not set reads false.
+    const counts = [
+      { option: 0, voters: 1 },
+      { option: 1, voters: 2 },
+    ];
+    assert.deepStrictEqual(correct(makeResults(counts, 3)), unknown);
+    assert.deepStrictEqual(correct(makeResults([counts[0], { ...counts[1], correct: true }], 3)), [false, true]);
+    // The right answer is no longer among the options.
+    assert.deepStrictEqual(correct(makeResults([...counts, { option: 2, voters: 1, correct: true }], 4)), unknown);
   });
 
   it("does not flag an open poll with visible counts", () => {
@@ -534,6 +694,24 @@ describe("poll updates carry results with or without the poll", () => {
     assert.strictEqual(summary.options[1].chosen, true);
   });
 
+  it("takes the newer total when the snapshot holds nothing else", async () => {
+    // Not voted yet: the message had no votes, and since then three people have voted.
+    const poll = makePoll({ answers: ["A", "B"] });
+    for (const min of [{ totalVoters: 3 }, { totalVoters: 3, results: [] }]) {
+      const service = makeService(
+        [],
+        () =>
+          short(new Api.UpdateMessagePoll({ pollId: poll.id, results: new Api.PollResults({ min: true, ...min }) })),
+        () => [msgWith(poll, new Api.PollResults({ totalVoters: 0 }))],
+      );
+      const summary = await service.getPollResults("@chat", 42);
+      assert.deepStrictEqual(
+        [summary.totalVoters, summary.resultsHidden, summary.resultsHiddenReason],
+        [3, true, "until_voted"],
+      );
+    }
+  });
+
   it("never pairs old per-option counts with a new total from a partial min update", async () => {
     const poll = makePoll({ answers: ["A", "B"] });
     const snapshot = makeResults([{ option: 0, voters: 3, chosen: true }], 3);
@@ -558,21 +736,27 @@ describe("poll updates carry results with or without the poll", () => {
     }
   });
 
-  it("does not apply a new poll whose counts arrived incomplete", async () => {
+  it("applies a new poll together with its total, and not without one", async () => {
     const poll = makePoll({ answers: ["A", "B"] });
     poll.hideResultsUntilClose = true;
     const closed = makePoll({ answers: ["A", "B"], closed: true });
-    const snapshot = new Api.PollResults({ totalVoters: 3 } as never);
-    const min = new Api.PollResults({ min: true, totalVoters: 4 } as never);
-    const service = makeService(
-      [],
-      () => short(new Api.UpdateMessagePoll({ pollId: poll.id, poll: closed, results: min })),
-      () => [msgWith(poll, snapshot)],
-    );
-    const summary = await service.getPollResults("@chat", 42);
-    assert.strictEqual(summary.isClosed, false);
-    assert.strictEqual(summary.resultsHidden, true);
-    assert.strictEqual(summary.totalVoters, 3);
+    const read = async (min: { totalVoters?: number }, snapshot: Api.PollResults) => {
+      const results = new Api.PollResults({ min: true, ...min });
+      const service = makeService(
+        [],
+        () => short(new Api.UpdateMessagePoll({ pollId: poll.id, poll: closed, results })),
+        () => [msgWith(poll, snapshot)],
+      );
+      const s = await service.getPollResults("@chat", 42);
+      return [s.isClosed, s.totalVoters, s.resultsHidden, s.resultsHiddenReason];
+    };
+    const bare = new Api.PollResults({ totalVoters: 3 });
+    // Closed now, with the counts still unknown.
+    assert.deepStrictEqual(await read({ totalVoters: 4 }, bare), [true, 4, true, undefined]);
+    assert.deepStrictEqual(await read({}, bare), [false, 3, true, "until_closed"]);
+    // Old counts never go with a new poll or a new total.
+    const counted = makeResults([{ option: 0, voters: 3, chosen: true }], 3);
+    assert.deepStrictEqual(await read({ totalVoters: 4 }, counted), [false, 3, true, "until_closed"]);
   });
 
   it("getPollResults ignores an update for another poll", async () => {

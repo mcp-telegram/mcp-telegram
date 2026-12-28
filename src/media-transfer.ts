@@ -13,6 +13,7 @@ import bigInt from "big-integer";
 import type { TelegramClient } from "teleproto";
 import { Api } from "teleproto/tl/index.js";
 import { mediaTypeName } from "./message-media.js";
+import { extractFloodWaitSeconds } from "./rate-limiter.js";
 import { generateRandomBigInt, withRpcCode } from "./telegram-helpers.js";
 
 /** Telegram's upload cap for regular accounts: 4000 parts of 512 KiB. */
@@ -40,7 +41,9 @@ export type MediaErrorCode =
   | "UPLOAD_SIZE_MISMATCH"
   | "UPLOAD_FAILED"
   | "INVALID_RANGE"
-  | "MEDIA_CHANGED";
+  | "MEDIA_CHANGED"
+  | "NOT_A_PHOTO"
+  | "SEND_UNCONFIRMED";
 
 /** Error with a stable machine-readable code. `retryAfterMs` is set for retryable failures. */
 export class TelegramMediaError extends Error {
@@ -579,6 +582,68 @@ export function photoFileName(name: string, mimeType?: string): string {
   const sniffed = mimeType ? EXT_BY_MIME[mimeType] : undefined;
   const ext = sniffed && (PHOTO_EXTENSIONS as readonly string[]).includes(sniffed) ? sniffed : "jpg";
   return ensureExtension(name, ext, PHOTO_EXTENSIONS);
+}
+
+/** Largest photo Telegram takes; a bigger image can only go as a file. */
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+
+/** Types Telegram makes a photo of, by the first bytes. */
+const PHOTO_TYPES: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "jpg" };
+
+/**
+ * An uploaded image as a photo: under a name teleproto takes for one. The sender's name is not
+ * needed, a photo has none. Throws when it cannot be a photo, before anything is sent.
+ */
+export function photoInputFile(file: UploadedFile): Api.InputFile | Api.InputFileBig {
+  const quoted = JSON.stringify(file.fileName);
+  const ext = file.mimeType ? PHOTO_TYPES[file.mimeType] : undefined;
+  if (!ext) {
+    throw new TelegramMediaError(
+      "NOT_A_PHOTO",
+      `${quoted} is not a JPEG, PNG or WebP image, so it cannot go as a photo. Nothing was sent. Send it as a file.`,
+    );
+  }
+  if (file.size > MAX_PHOTO_BYTES) {
+    throw new TelegramMediaError(
+      "NOT_A_PHOTO",
+      `${quoted} is ${file.size} bytes; Telegram takes photos of up to ${MAX_PHOTO_BYTES} bytes. Nothing was sent. Send it as a file.`,
+    );
+  }
+  return renamedInputFile(file, `photo.${ext}`);
+}
+
+/** Telegram's refusal to make a photo of the image as a coded error; any other error as it was. */
+export function mapPhotoError(e: unknown): unknown {
+  const code = (e as { errorMessage?: unknown } | undefined)?.errorMessage;
+  const why =
+    code === "PHOTO_INVALID_DIMENSIONS"
+      ? "the sides of a photo add up to at most 10000 pixels, and one side is at most 20 times the other"
+      : code === "IMAGE_PROCESS_FAILED" || code === "PHOTO_EXT_INVALID"
+        ? "it could not process the image"
+        : undefined;
+  if (!why) return e;
+  return new TelegramMediaError(
+    "NOT_A_PHOTO",
+    `Telegram did not take the image as a photo: ${why} (${code}). Nothing was sent. Send it as a file.`,
+  );
+}
+
+/** Whether Telegram has certainly not carried the request out: it refused it, or asked to wait. */
+export function isRefusal(e: unknown): boolean {
+  const { code, errorMessage, message } = (e ?? {}) as { code?: unknown; errorMessage?: unknown; message?: unknown };
+  if (extractFloodWaitSeconds(e, String(errorMessage || message || e)) !== null) return true;
+  // RANDOM_ID_DUPLICATE answers a request that was carried out before.
+  return typeof code === "number" && code >= 400 && code < 500 && errorMessage !== "RANDOM_ID_DUPLICATE";
+}
+
+/** The answer to a send did not come. The reason is kept out of the text, which decides about retries. */
+export function sendUnconfirmed(cause: unknown): TelegramMediaError {
+  const error = new TelegramMediaError(
+    "SEND_UNCONFIRMED",
+    "Telegram did not confirm the send. It may still have arrived: check the chat before sending again.",
+  );
+  error.cause = cause;
+  return error;
 }
 
 /** Same uploaded bytes under another name; Telegram derives MIME and attributes from it. */

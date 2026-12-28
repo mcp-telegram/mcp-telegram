@@ -1,3 +1,5 @@
+import { ChatLookupError } from "./chat-lookup-error.js";
+
 /**
  * Rate limiter and retry logic for Telegram API calls.
  * Handles FLOOD_WAIT errors and implements exponential backoff.
@@ -57,6 +59,7 @@ export class RateLimiter {
     try {
       return await fn();
     } catch (error) {
+      if (error instanceof ChatLookupError) throw error;
       const errorMessage =
         (error as { errorMessage?: string }).errorMessage || (error as Error).message || String(error);
 

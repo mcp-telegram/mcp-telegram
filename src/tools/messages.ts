@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { ChatLookupError } from "../chat-lookup-error.js";
 import {
   BOT_RESPONSE_TIMEOUT_TEXT,
   deleteMessagesText,
@@ -484,6 +485,8 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
             : translations.map((t) => messageText(t)).join("\n\n");
         return ok(text || "No translations");
       } catch (e) {
+        // Not by the text alone: it names chats, and one may be called "Joanna Premium".
+        if (e instanceof ChatLookupError) return fail(e);
         const msg = (e as Error).message ?? "";
         if (/PREMIUM|PAYMENT_REQUIRED|TRANSLATE_REQ/i.test(msg)) {
           return fail(new Error("Message translation requires Telegram Premium on this account"));

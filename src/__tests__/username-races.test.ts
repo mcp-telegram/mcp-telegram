@@ -271,7 +271,7 @@ describe("username answers that come together with others", () => {
   });
 
   it("a username that left once is not a title on that connection, whoever asked for it", async () => {
-    titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+    titled = [user(9, "someone_else", { firstName: "Newshub" })];
     const calls = [
       () => service.sendMessage("newshub", "1"),
       () => service.sendMessage("@newshub", "1"),
@@ -318,7 +318,7 @@ describe("username answers that come together with others", () => {
   });
 
   it("a message sent while the same name is read does not go to a chat with that title", async () => {
-    titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+    titled = [user(9, "someone_else", { firstName: "Newshub" })];
     const negative = rpcError("USERNAME_NOT_OCCUPIED");
     for (const next of [resolved(2, user(2, "newshub")), negative]) {
       for (const [reversed, slow] of [
@@ -366,7 +366,7 @@ describe("username answers that come together with others", () => {
     ] as const) {
       for (const dialogsFirst of [true, false]) {
         it(`${who}, ${dialogsFirst ? "before" : "after"} the username turns out to have left`, async () => {
-          titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+          titled = [user(9, "someone_else", { firstName: "Newshub" })];
           let show = () => {};
           dialogs = { asked: false, until: new Promise((resolve) => (show = resolve)) };
           const held: Pending[] = [];
@@ -413,7 +413,7 @@ describe("username answers that come together with others", () => {
     }
 
     it("a username asked for with @ counts for the title search under way as well", async () => {
-      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      titled = [user(9, "someone_else", { firstName: "Newshub" })];
       let show = () => {};
       dialogs = { asked: false, until: new Promise((resolve) => (show = resolve)) };
       script = [(p) => p.reject(free), contradictions[0][1]];
@@ -429,7 +429,7 @@ describe("username answers that come together with others", () => {
     });
 
     it("a title found before the username got its owner does not stay either", async () => {
-      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      titled = [user(9, "someone_else", { firstName: "Newshub" })];
       const held: Pending[] = [];
       script = [(p) => held.push(p), (p) => p.reject(free)];
       const byName = refused(send());
@@ -443,8 +443,24 @@ describe("username answers that come together with others", () => {
       assert.deepEqual([sent, read], [["2"], ["9", "2"]]);
     });
 
-    it("a late answer to a replaced client does not touch a title found on the new one", async () => {
+    it("nor does a chat read by a part of its title", async () => {
       titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      const held: Pending[] = [];
+      script = [(p) => held.push(p), (p) => p.reject(free)];
+      const byName = refused(send());
+      await until(() => held.length === 1);
+      await look();
+      assert.equal(inner().foundBy.get("newshub"), "part of title");
+      held[0].resolve(owner);
+      await byName;
+      assert.notEqual(inner().foundBy.get("newshub"), "part of title");
+      await service.getContactStatus("newshub").catch(() => {});
+      await look();
+      assert.deepEqual([sent, read], [[], ["9", "2"]]);
+    });
+
+    it("a late answer to a replaced client does not touch a title found on the new one", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub" })];
       const held: Pending[] = [];
       script = [(p) => held.push(p), (p) => p.reject(free)];
       const old = client;
@@ -461,7 +477,7 @@ describe("username answers that come together with others", () => {
     });
 
     it("a title stays if nobody turns out to have the username", async () => {
-      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      titled = [user(9, "someone_else", { firstName: "Newshub" })];
       owner = free;
       const held: Pending[] = [];
       let show = () => {};
@@ -475,15 +491,27 @@ describe("username answers that come together with others", () => {
       await byTitle;
       held[0].reject(free);
       await status;
-      // A closer match has appeared since.
+      // Another chat of that name has appeared since.
       titled.push(user(8, "someone_other", { firstName: "Newshub" }));
       await send();
       await look();
       assert.deepEqual([sent, read], [["9", "9"], ["9"]]);
     });
 
-    it("a title found before stays, whatever happens to a username like it", async () => {
+    it("a chat read by a part of its title stays for reading, and only for that", async () => {
       titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      owner = free;
+      await look();
+      const before = asked.length;
+      await look();
+      assert.equal(asked.length, before, "Telegram is not asked again");
+      await assert.rejects(send(), /There is no chat "newshub"/);
+      await look();
+      assert.deepEqual([sent, read], [[], ["9", "9", "9"]]);
+    });
+
+    it("a title found before stays, whatever happens to a username like it", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub" })];
       owner = free;
       await send();
       script = [contradictions[0][1]];

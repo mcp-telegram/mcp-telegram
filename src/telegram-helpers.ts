@@ -1676,11 +1676,15 @@ export type PollSummary = {
   isQuiz: boolean;
   isMulti: boolean;
   totalVoters: number;
-  /** The server withholds per-option counts (results hidden until the poll closes): votes and
+  /** The server withholds per-option counts until the user votes or the poll closes: votes and
    *  percent then read 0 without meaning zero. */
   resultsHidden?: true;
+  /** Why they are withheld, when it is known. */
+  resultsHiddenReason?: "until_voted" | "until_closed";
   options: Array<{
     index: number;
+    /** The answer's own identifier (hex). Unlike `index`, it stays when answers are added or removed. */
+    id: string;
     text: string;
     votes: number;
     percent: number;
@@ -1689,31 +1693,47 @@ export type PollSummary = {
   }>;
 };
 
+/** An answer's identifier as text: hex of its `option` bytes. */
+export function pollOptionId(option: Uint8Array): string {
+  return Buffer.from(option).toString("hex");
+}
+
 export function summarizePoll(poll: Api.Poll, results?: Api.PollResults): PollSummary {
   const total = results?.totalVoters ?? 0;
   const answerResults = results?.results ?? [];
+  const untilClosed = !!poll.hideResultsUntilClose && !poll.closed;
   // Since layer 237 `voters` is optional: absent means withheld, not zero. A deserialized
   // object reports an absent optional field as null, a constructed one as undefined.
+  // To someone who has not voted the server sends the total alone, without any per-option counts.
   const hidden =
-    (poll.hideResultsUntilClose && !poll.closed) ||
+    untilClosed ||
+    (total > 0 && answerResults.length === 0) ||
     answerResults.some((r) => (r as Api.PollAnswerVoters).voters == null);
+  const voted = answerResults.some((r) => (r as Api.PollAnswerVoters).chosen);
+  const reason = untilClosed ? "until_closed" : !poll.closed && !voted ? "until_voted" : undefined;
+
+  // The server names the right answer only when the user may know it. Without it a false would call
+  // every answer wrong.
+  const ids = new Set((poll.answers as Api.PollAnswer[]).map((a) => pollOptionId(a.option as Uint8Array)));
+  const keyKnown = answerResults.some(
+    (r) => (r as Api.PollAnswerVoters).correct && ids.has(pollOptionId(r.option as Uint8Array)),
+  );
 
   const options = (poll.answers as Api.PollAnswer[]).map((answer, index) => {
-    // Match by option bytes
-    const v = answerResults.find((r) => {
-      const rOpt = Buffer.from(r.option as Uint8Array);
-      const aOpt = Buffer.from(answer.option as Uint8Array);
-      return rOpt.equals(aOpt);
-    }) as Api.PollAnswerVoters | undefined;
+    const id = pollOptionId(answer.option as Uint8Array);
+    const v = answerResults.find((r) => pollOptionId(r.option as Uint8Array) === id) as
+      | Api.PollAnswerVoters
+      | undefined;
     const votes = v?.voters ?? 0;
     const percent = total > 0 ? Math.round((votes / total) * 1000) / 10 : 0;
     return {
       index,
+      id,
       text: (answer.text as Api.TextWithEntities).text,
       votes,
       percent,
       chosen: v?.chosen ?? false,
-      correct: poll.quiz ? (v?.correct ?? false) : undefined,
+      correct: poll.quiz && keyKnown ? (v?.correct ?? false) : undefined,
     };
   });
 
@@ -1723,7 +1743,7 @@ export function summarizePoll(poll: Api.Poll, results?: Api.PollResults): PollSu
     isQuiz: poll.quiz ?? false,
     isMulti: poll.multipleChoice ?? false,
     totalVoters: total,
-    ...(hidden && { resultsHidden: true as const }),
+    ...(hidden && { resultsHidden: true as const, ...(reason && { resultsHiddenReason: reason }) }),
     options,
   };
 }

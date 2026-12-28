@@ -88,6 +88,7 @@ import {
   keyboardButtonType,
   markedPeerId,
   mergeBannedRights,
+  pollOptionId,
   reactionToEmoji,
   summarizeAllStories,
   summarizeBoostsList,
@@ -963,10 +964,18 @@ async function loadPoll(client: TelegramClient, peer: Api.TypeEntityLike, messag
   return media.poll as Api.Poll;
 }
 
-function pollOptionBytes(answers: Api.TypePollAnswer[], index: number): Buffer {
+function pollAnswerAt(answers: Api.TypePollAnswer[], index: number): Api.PollAnswer {
   const answer = Number.isInteger(index) ? (answers[index] as Api.PollAnswer | undefined) : undefined;
   if (!answer) throw new Error(`Option index ${index} is out of range: the poll has ${answers.length} options`);
-  return Buffer.from(answer.option as Uint8Array);
+  return answer;
+}
+
+/** The answer by its identifier: a position may belong to another answer since the poll was read. */
+function pollAnswerById(answers: Api.TypePollAnswer[], id: string): Api.PollAnswer {
+  const answer = (answers as Api.PollAnswer[]).find((a) => pollOptionId(a.option as Uint8Array) === id.toLowerCase());
+  if (!answer)
+    throw new Error(`The poll has no option with ID ${id}: read its results again to see the current options`);
+  return answer;
 }
 
 /**
@@ -1006,7 +1015,11 @@ function mergePollResults(
   if (!fresh.min || !snapshot) return fresh;
   // Counts and their total must come from the same snapshot: a min update missing either one
   // (or with an empty vector) would pair old per-option counts with a new total (e.g. 300%).
-  if (!fresh.results?.length || fresh.totalVoters == null) return snapshot;
+  if (!fresh.results?.length || fresh.totalVoters == null) {
+    // A snapshot that holds nothing but a total has nothing to mix with: the newer total is better.
+    if (snapshot.results?.length || fresh.totalVoters == null) return snapshot;
+    return new Api.PollResults({ totalVoters: fresh.totalVoters });
+  }
   const own = new Map(
     (snapshot.results ?? []).map((r) => [
       Buffer.from((r as Api.PollAnswerVoters).option as Uint8Array).toString("hex"),
@@ -4786,8 +4799,16 @@ export class TelegramService {
     chatId: string,
     messageId: number,
     optionIndexes: number[],
+    /** Identifiers of the same options, in the same order. When given, they decide. */
+    optionIds?: string[],
   ): Promise<{ totalVoters: number; chosenLabels: string[]; isRetracted: boolean }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
+    // An empty list retracts the vote, so a mismatch must not pass for one.
+    if (optionIds && optionIds.length !== optionIndexes.length) {
+      throw new Error(
+        `optionIds must name the same options as optionIndexes: ${optionIds.length} and ${optionIndexes.length} given`,
+      );
+    }
     const peer = await this.resolvePeer(chatId);
     const client = this.client;
     // Map positions to the poll's own option bytes ONCE, outside the retrying call: a retry that
@@ -4797,8 +4818,11 @@ export class TelegramService {
       `sendPollVote:read ${chatId}/${messageId}`,
     );
     const answers = poll.answers ?? [];
-    const options = optionIndexes.map((i) => pollOptionBytes(answers, i));
-    const chosenLabels = optionIndexes.map((i) => pollAnswerLabel(answers[i]));
+    const chosen = optionIds
+      ? optionIds.map((id) => pollAnswerById(answers, id))
+      : optionIndexes.map((i) => pollAnswerAt(answers, i));
+    const options = chosen.map((a) => Buffer.from(a.option as Uint8Array));
+    const chosenLabels = chosen.map(pollAnswerLabel);
     return this.rateLimiter.execute(async () => {
       const result = await client.invoke(new Api.messages.SendVote({ peer, msgId: messageId, options }));
       // Counts may arrive without the poll object, so read results on their own, for this poll.
@@ -4846,29 +4870,42 @@ export class TelegramService {
   async getPollVoters(
     chatId: string,
     messageId: number,
-    opts?: { optionIndex?: number; limit?: number; offset?: string },
+    opts?: { optionIndex?: number; optionId?: string; limit?: number; offset?: string },
   ): Promise<{
     total: number;
     nextOffset?: string;
-    voters: Array<{ peerId: string; name?: string; username?: string; options: string[]; date: number }>;
+    voters: Array<{
+      peerId: string;
+      name?: string;
+      username?: string;
+      /** Identifiers of the chosen options, as in getPollResults. */
+      options: string[];
+      /** Their texts; the identifier itself for an option that is no longer in the poll. */
+      optionLabels: string[];
+      date: number;
+    }>;
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const peer = await this.resolvePeer(chatId);
     const client = this.client;
-    const optionIndex = opts?.optionIndex;
-    // Resolved once, outside the retrying call (see sendPollVote).
-    const option =
-      optionIndex !== undefined
-        ? pollOptionBytes(
-            (
-              await this.rateLimiter.execute(
-                () => loadPoll(client, peer, messageId),
-                `getPollVoters:read ${chatId}/${messageId}`,
-              )
-            ).answers ?? [],
-            optionIndex,
-          )
-        : undefined;
+    // Read once, outside the retrying call (see sendPollVote).
+    const poll = await this.rateLimiter.execute(
+      () => loadPoll(client, peer, messageId),
+      `getPollVoters:read ${chatId}/${messageId}`,
+    );
+    // Telegram answers MSG_ID_INVALID here, as if the message did not exist.
+    if (!poll.publicVoters) throw new Error("The poll is anonymous: Telegram does not show who voted");
+    const answers = poll.answers ?? [];
+    const labels = new Map(
+      (answers as Api.PollAnswer[]).map((a) => [pollOptionId(a.option as Uint8Array), pollAnswerLabel(a)]),
+    );
+    const filter =
+      opts?.optionId !== undefined
+        ? pollAnswerById(answers, opts.optionId)
+        : opts?.optionIndex !== undefined
+          ? pollAnswerAt(answers, opts.optionIndex)
+          : undefined;
+    const option = filter && Buffer.from(filter.option as Uint8Array);
     return this.rateLimiter.execute(async () => {
       const result = (await client.invoke(
         new Api.messages.GetPollVotes({
@@ -4897,20 +4934,24 @@ export class TelegramService {
         const info = userMap.get(peerId) ?? {};
         let options: string[] = [];
         if ("option" in vote && vote.option) {
-          options = [Buffer.from(vote.option as Uint8Array).toString("hex")];
+          options = [pollOptionId(vote.option as Uint8Array)];
         } else if ("options" in vote && vote.options) {
-          options = (vote.options as Uint8Array[]).map((o) => Buffer.from(o).toString("hex"));
+          options = (vote.options as Uint8Array[]).map(pollOptionId);
+        } else if (option) {
+          // Asked about one option, Telegram does not repeat it in each vote.
+          options = [pollOptionId(option)];
         }
         return {
           peerId,
           name: info.name,
           username: info.username,
           options,
+          optionLabels: options.map((id) => labels.get(id) || id),
           date: vote.date,
         };
       });
 
-      return { total: result.count, nextOffset: result.nextOffset, voters };
+      return { total: result.count, nextOffset: result.nextOffset || undefined, voters };
     }, `getPollVoters ${chatId}/${messageId}`);
   }
 

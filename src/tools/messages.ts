@@ -26,6 +26,12 @@ import {
   WRITE,
 } from "./shared.js";
 
+/** Telegram's `poll_answers_max`. */
+const MAX_POLL_OPTIONS = 12;
+
+/** A poll option's own identifier: the hex of up to 100 bytes. */
+const POLL_OPTION_ID = z.string().regex(/^(?:[0-9a-fA-F]{2}){1,100}$/);
+
 /** Curated text for a bot callback answer (messages.GetBotCallbackAnswer).
  * Replaces a raw JSON dump of {alert,hasUrl,nativeUi,message,url,cacheTime}. */
 function renderCallbackAnswer(a: {
@@ -842,23 +848,37 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
   server.registerTool(
     "telegram-vote-poll",
     {
-      description: "Vote in a poll by option index (single or multi-choice). Empty array retracts vote.",
+      description:
+        "Vote in a poll by option index, or by option ID with optionIds (single or multi-choice). Empty optionIndexes retracts the vote.",
       inputSchema: {
         chatId: z.string().describe("Chat ID or username"),
         messageId: z.number().int().positive().describe("Message ID of the poll"),
         optionIndexes: z
-          .array(z.number().int().min(0).max(9))
+          .array(
+            z
+              .number()
+              .int()
+              .min(0)
+              .max(MAX_POLL_OPTIONS - 1),
+          )
           .min(0)
-          .max(10)
+          .max(MAX_POLL_OPTIONS)
           .describe("Zero-based option indexes. Empty [] retracts vote."),
+        optionIds: z
+          .array(POLL_OPTION_ID)
+          .max(MAX_POLL_OPTIONS)
+          .optional()
+          .describe(
+            "IDs of the same options from the poll results: as many as optionIndexes, in the same order. When given, the vote goes by ID and cannot land on another answer if options were added or removed meanwhile.",
+          ),
       },
       annotations: WRITE,
     },
-    async ({ chatId, messageId, optionIndexes }) => {
+    async ({ chatId, messageId, optionIndexes, optionIds }) => {
       const err = await requireConnection(telegram);
       if (err) return fail(new Error(err));
       try {
-        const result = await telegram.sendPollVote(chatId, messageId, optionIndexes);
+        const result = await telegram.sendPollVote(chatId, messageId, optionIndexes, optionIds);
         if (optionIndexes.length === 0) {
           return ok(`Retracted vote from poll #${messageId}`);
         }
@@ -874,7 +894,8 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
   server.registerTool(
     "telegram-get-poll-results",
     {
-      description: "Get aggregated poll results: vote counts, percentages, quiz answer status",
+      description:
+        "Get aggregated poll results: vote counts, percentages, quiz answer status, and the ID of each option. With resultsHidden the zero counts mean unknown, not zero: Telegram shows them after you vote (until_voted) or after the poll closes (until_closed).",
       inputSchema: {
         chatId: z.string().describe("Chat ID or username"),
         messageId: z.number().int().positive().describe("Message ID of the poll"),
@@ -896,7 +917,7 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
   server.registerTool(
     "telegram-get-poll-voters",
     {
-      description: "List users who voted for specific poll options (public polls only, paginated)",
+      description: "List users who voted in a poll and what they chose (public polls only, paginated)",
       inputSchema: {
         chatId: z.string().describe("Chat ID or username"),
         messageId: z.number().int().positive().describe("Message ID of the poll"),
@@ -904,19 +925,22 @@ export function registerMessageTools(server: McpServer, telegram: TelegramServic
           .number()
           .int()
           .min(0)
-          .max(9)
+          .max(MAX_POLL_OPTIONS - 1)
           .optional()
-          .describe("Zero-based option index to filter by. Omit to get all voters"),
+          .describe("Zero-based option index to filter by. Omit both filters to get all voters"),
+        optionId: POLL_OPTION_ID.optional().describe(
+          "ID of the option to filter by, from the poll results. When given, it decides instead of optionIndex.",
+        ),
         limit: z.number().int().min(1).max(100).default(20).describe("Max voters to return"),
         offset: z.string().optional().describe("Pagination offset from previous call"),
       },
       annotations: READ_ONLY,
     },
-    async ({ chatId, messageId, optionIndex, limit, offset }) => {
+    async ({ chatId, messageId, optionIndex, optionId, limit, offset }) => {
       const err = await requireConnection(telegram);
       if (err) return fail(new Error(err));
       try {
-        const result = await telegram.getPollVoters(chatId, messageId, { optionIndex, limit, offset });
+        const result = await telegram.getPollVoters(chatId, messageId, { optionIndex, optionId, limit, offset });
         return ok(JSON.stringify(result));
       } catch (e) {
         return fail(e);

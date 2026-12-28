@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { ChatLookupError } from "../chat-lookup-error.js";
 import type { TelegramService } from "../telegram-client.js";
 import { checkReadablePath } from "./file-access.js";
 import {
@@ -149,6 +150,8 @@ export function registerStoryTools(server: McpServer, telegram: TelegramService)
         });
         return ok(JSON.stringify(result));
       } catch (e) {
+        // Not by the text alone: it names chats, and one may be called "Joanna Premium".
+        if (e instanceof ChatLookupError) return fail(e);
         const msg = (e as Error).message ?? "";
         if (/PREMIUM|PAYMENT_REQUIRED/i.test(msg)) {
           return fail(new Error("story view stats may require Telegram Premium"));

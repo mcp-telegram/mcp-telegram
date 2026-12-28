@@ -13,6 +13,7 @@ import { computeCheck } from "teleproto/Password.js";
 import { StringSession } from "teleproto/sessions/index.js";
 import { Api } from "teleproto/tl/index.js";
 import { getInputUser, getPeerId } from "teleproto/Utils.js";
+import { AmbiguousChatError, ChatLookupError } from "./chat-lookup-error.js";
 import {
   EXPORT_BATCH_SIZE,
   type ExportMessageRecord,
@@ -129,6 +130,7 @@ import { oneLine } from "./tools/shared.js";
 import { STALE_PEER_RE, type UsernameLookupOutcome, UsernameLookups } from "./username-lookups.js";
 import { VERSION } from "./version.js";
 
+export { ChatLookupError } from "./chat-lookup-error.js";
 export type { FileInput, MediaErrorCode, MediaInfo, UploadedFile, UploadStreamOptions } from "./media-transfer.js";
 export {
   isTelegramMediaError,
@@ -843,7 +845,15 @@ interface DialogRead {
 }
 
 /** A lookup that must stop the call instead of falling back to the raw ID. */
-class ChatLookupError extends Error {}
+/**
+ * What a chat may be found by when the reference is no ID and no username: its full title, or
+ * also a part of one. The latter is only for what leaves no trace: "ann" is a part of "Joanna
+ * (landlord)", and a message must not go there, nor may her messages be marked as read.
+ */
+type TitleMatch = "full" | "part";
+
+/** How many similar chats an error names. */
+const SIMILAR_LIMIT = 10;
 
 const CLIENT_CHANGED_ERROR = "The Telegram connection changed during the call; try again.";
 
@@ -1091,7 +1101,7 @@ export class TelegramService {
   private lastTypingAt = new Map<string, number>();
   private entityCache = new Map<string, ChatEntity>();
   /** What a chat name without "@" turned out to be on this connection. It stays that. */
-  private foundBy = new Map<string, "username" | "title">();
+  private foundBy = new Map<string, "username" | "title" | "part of title">();
   /**
    * Until when searchChats answers without descriptions (see addChatDescriptions). Kept per client,
    * so it never reaches another account; a reconnect forgets it at the cost of a refused request
@@ -2860,7 +2870,7 @@ export class TelegramService {
     reactions?: { emoji: string; count: number; me: boolean }[];
   } | null> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const resolved = await this.resolvePeer(chatId);
+    const resolved = await this.resolvePeer(chatId, "part");
     const messages = await this.client.getMessages(resolved, { ids: [messageId] });
     const m = messages[0];
     if (!m || m.id !== messageId) return null;
@@ -2934,7 +2944,7 @@ export class TelegramService {
   > {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
-      const resolved = await this.resolvePeer(chatId);
+      const resolved = await this.resolvePeer(chatId, "part");
       const peer = await this.client?.getInputEntity(resolved);
       if (!peer) throw new Error(`Cannot resolve peer for ${chatId}`);
       const result = await this.client?.invoke(new Api.messages.GetScheduledHistory({ peer, hash: bigInt(0) }));
@@ -3118,7 +3128,7 @@ export class TelegramService {
   async getMessageLink(chatId: string, messageId: number, thread = false): Promise<MessageLinkResult> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
-      const entity = await this.resolveChat(chatId);
+      const entity = await this.resolveChat(chatId, "part");
       if (entity instanceof Api.User || entity instanceof Api.Chat || entity instanceof Api.Community) {
         return { status: "no_links" };
       }
@@ -3323,8 +3333,9 @@ export class TelegramService {
   /**
    * Resolve a chat by ID, username, or display name.
    * Falls back to searching user's dialogs if getEntity() fails.
+   * `match` is "part" only where nothing is sent, changed, marked as read or spent.
    */
-  async resolveChat(ref: string): Promise<ChatEntity> {
+  async resolveChat(ref: string, match: TitleMatch = "full"): Promise<ChatEntity> {
     const client = this.client;
     if (!client) throw new Error(NOT_CONNECTED_ERROR);
     const chatId = normalizeChatRef(ref);
@@ -3365,7 +3376,9 @@ export class TelegramService {
     }
 
     const cached = this.entityCache.get(chatId);
-    if (cached && this.isStillAt(client, chatId, cached)) return cached;
+    // A chat that a reading call found by a part of its title is not good enough to write to.
+    const isKnownWell = match === "part" || this.foundBy.get(chatId) !== "part of title";
+    if (cached && isKnownWell && this.isStillAt(client, chatId, cached)) return cached;
 
     // An address is nothing else: a chat titled "@name" may belong to anyone.
     // Nor does what was a username turn into the title of some other chat.
@@ -3412,28 +3425,38 @@ export class TelegramService {
     // Search dialogs by display name
     const query = chatId.toLowerCase();
 
-    // Exact match first, then partial; several chats with one name are never guessed between.
+    // Exact match first, then partial (for reading); several chats with one name are never guessed between.
     // The whole name is compared as the lists show it: copied from an answer, it has to find its own
     // chat. A part of a name is not, or a chat that was no match before could be taken for another.
     const shownName = (name: string) => oneLine(name).toLowerCase();
     const exact = dialogs.filter((d) => shownName(d.title ?? "") === shownName(chatId));
-    const named = exact.length > 0 ? exact : dialogs.filter((d) => d.title?.toLowerCase().includes(query));
+    const similar = exact.length > 0 ? [] : dialogs.filter((d) => d.title?.toLowerCase().includes(query));
+    const list = (chats: typeof dialogs) =>
+      chats.map((d) => `  ${oneLine(d.title ?? "")} (${d.entity ? markedPeerId(d.entity) : "?"})`).join("\n");
+    if (match === "full" && similar.length > 0) {
+      const more = similar.length > SIMILAR_LIMIT ? `\n  and ${similar.length - SIMILAR_LIMIT} more` : "";
+      throw new AmbiguousChatError(
+        `There is no chat "${oneLine(chatId)}". Nothing was done: only a part of a name matches, and that may be somebody else. ` +
+          `Ask the user which chat is meant, then repeat with its ID:\n${list(similar.slice(0, SIMILAR_LIMIT))}${more}`,
+      );
+    }
+    const named = exact.length > 0 ? exact : similar;
     if (named.length === 1 && named[0].entity) {
       this.entityCache.set(chatId, named[0].entity);
-      this.foundBy.set(chatId, "title");
+      const kind = exact.length > 0 ? "title" : "part of title";
+      this.foundBy.set(chatId, kind);
       // Unless another call that is still asking finds that it is a username.
       this.seenUsernames.get(client)?.ifFound(chatId, () => {
-        if (this.client !== client || this.foundBy.get(chatId) !== "title") return;
+        if (this.client !== client || this.foundBy.get(chatId) !== kind) return;
         this.entityCache.delete(chatId);
         this.foundBy.delete(chatId);
       });
       return named[0].entity;
     }
     if (named.length > 1) {
-      const matches = named
-        .map((d) => `  ${oneLine(d.title ?? "")} (${d.entity ? markedPeerId(d.entity) : "?"})`)
-        .join("\n");
-      throw new Error(`Multiple chats match "${oneLine(chatId)}". Use the numeric ID instead:\n${matches}`);
+      throw new AmbiguousChatError(
+        `Multiple chats match "${oneLine(chatId)}". Use the numeric ID instead:\n${list(named)}`,
+      );
     }
 
     throw cannotFindChatError(chatId);
@@ -3446,16 +3469,17 @@ export class TelegramService {
   private isStillAt(client: TelegramClient, ref: string, entity: ChatEntity): boolean {
     const name = usernameIn(ref);
     const seen = this.seenUsernames.get(client);
-    if (!name || !seen || this.foundBy.get(ref) === "title") return true;
+    const kind = this.foundBy.get(ref);
+    if (!name || !seen || kind === "title" || kind === "part of title") return true;
     const owner = seen.fresh(name);
     return owner !== undefined && getPeerId(owner) === getPeerId(entity);
   }
 
   /**
    * Resolve chatId to a peer that teleproto methods accept: "me", an @username as is, a numeric
-   * ID through resolveNumericPeer, anything else by display name among the dialogs.
+   * ID through resolveNumericPeer, anything else by display name among the dialogs (see resolveChat).
    */
-  private async resolvePeer(ref: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
+  private async resolvePeer(ref: string, match: TitleMatch = "full"): Promise<string | ChatEntity | Api.TypeInputPeer> {
     const chatId = normalizeChatRef(ref);
     // The account itself is never looked for among the dialogs: a chat may be called "Me".
     if (chatId === "me") return "me";
@@ -3463,7 +3487,7 @@ export class TelegramService {
     if (chatId.startsWith("@")) return chatId;
     if (NUMERIC_ID_RE.test(chatId)) return this.resolveNumericPeer(chatId);
     // Everything else — resolve display name via dialogs
-    return this.resolveChat(chatId);
+    return this.resolveChat(chatId, match);
   }
 
   /**
@@ -3476,10 +3500,10 @@ export class TelegramService {
     const client = this.client;
     const chatId = normalizeChatRef(ref);
     const name = chatId === "me" || NUMERIC_ID_RE.test(chatId) ? undefined : usernameIn(chatId);
-    if (!client || !name) return this.resolvePeer(ref);
+    if (!client || !name) return this.resolvePeer(ref, "part");
     // A name without "@" may be meant as a title: that is for resolveChat to tell, once.
     const kind = isAddress(chatId) ? "username" : this.foundBy.get(chatId);
-    if (kind === "title") return this.resolvePeer(ref);
+    if (kind === "title" || kind === "part of title") return this.resolvePeer(ref, "part");
     const seen = this.seenUsernames.get(client);
     let known: Api.TypeInputPeer | ChatEntity | undefined = this.usernames.recall(name);
     if (!known && kind === "username") known = seen?.last(name);
@@ -3493,7 +3517,7 @@ export class TelegramService {
       if (!isAddress(chatId)) this.foundBy.set(chatId, "username");
       return known;
     }
-    return this.resolvePeer(ref);
+    return this.resolvePeer(ref, "part");
   }
 
   /**
@@ -3773,7 +3797,7 @@ export class TelegramService {
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const client = this.client;
-    const entity = await this.resolveChat(chatId);
+    const entity = await this.resolveChat(chatId, "part");
     this.assertSameClient(client);
     let detailsRetryAfter: number | undefined;
     if (entity instanceof Api.User) {
@@ -4396,7 +4420,7 @@ export class TelegramService {
     limit = 50,
   ): Promise<Array<{ id: string; name: string; username?: string; role: string }>> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.resolveChat(chatId);
+    const entity = await this.resolveChat(chatId, "part");
 
     if (entity instanceof Api.Channel) {
       const result = await this.client.invoke(
@@ -4445,7 +4469,7 @@ export class TelegramService {
 
   async getMyRole(chatId: string): Promise<{ role: string; chatId: string; chatName: string }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.resolveChat(chatId);
+    const entity = await this.resolveChat(chatId, "part");
     const me = await this.getMe();
 
     if (entity instanceof Api.Channel) {
@@ -4596,7 +4620,7 @@ export class TelegramService {
     const limit = opts.limit ?? 50;
     // resolvePeer first: getInputEntity alone throws "Could not find the input entity" for
     // display-name fragments and uncached bare numeric ids. "me" is the self default.
-    const resolved = await this.resolvePeer(userId ?? "me");
+    const resolved = await this.resolvePeer(userId ?? "me", "part");
     // The InputPeer → InputUser conversion is mandatory. getBytes() delegates field 2 to the
     // object's own constructor id, and unlike generated requests this class has no AUTO_CASTS
     // resolve() to repair an InputPeer. getInputUser also rejects channels/groups loudly.
@@ -4744,7 +4768,7 @@ export class TelegramService {
     total: number;
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const resolved = await this.resolvePeer(chatId);
+    const resolved = await this.resolvePeer(chatId, "part");
     const peer = await this.client.getInputEntity(resolved);
 
     // First get the message to know which reactions exist
@@ -4957,7 +4981,7 @@ export class TelegramService {
 
   async getPollResults(chatId: string, messageId: number): Promise<PollSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     const client = this.client;
     return this.rateLimiter.execute(async () => {
       const msgs = await client.getMessages(peer, { ids: [messageId] });
@@ -5006,7 +5030,7 @@ export class TelegramService {
     }>;
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     const client = this.client;
     // Read once, outside the retrying call (see sendPollVote).
     const poll = await this.rateLimiter.execute(
@@ -5186,7 +5210,7 @@ export class TelegramService {
     messageIds: number[],
   ): Promise<Array<{ messageId: number; needCheck: boolean; country?: string; text?: string; hash: string }>> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     const client = this.client;
     return this.rateLimiter.execute(async () => {
       const result = (await client.invoke(
@@ -5323,7 +5347,7 @@ export class TelegramService {
     }>
   > {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.resolveChat(chatId);
+    const entity = await this.resolveChat(chatId, "part");
     // A basic group cannot have Topics: no topics, not an error.
     if (entity instanceof Api.Chat) return [];
     if (!(entity instanceof Api.Channel)) throw new Error("Forum topics are only available in supergroups");
@@ -5407,7 +5431,7 @@ export class TelegramService {
   async isForum(chatId: string): Promise<boolean> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     try {
-      const entity = await this.resolveChat(chatId);
+      const entity = await this.resolveChat(chatId, "part");
       if (entity instanceof Api.Channel) {
         return Boolean(entity.forum);
       }
@@ -5938,7 +5962,7 @@ export class TelegramService {
   > {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
-      const entity = await this.resolveChat(chatId);
+      const entity = await this.resolveChat(chatId, "part");
       if (!(entity instanceof Api.Channel)) {
         throw new Error("Admin log is only available for supergroups and channels");
       }
@@ -6320,7 +6344,7 @@ export class TelegramService {
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
-      const entity = await this.resolveChat(chatId);
+      const entity = await this.resolveChat(chatId, "part");
       const messages = await this.client?.getMessages(entity, { ids: [messageId] });
       const msg = messages?.[0];
       if (!msg) throw new Error(`Message ${messageId} not found in ${chatId}`);
@@ -6347,7 +6371,7 @@ export class TelegramService {
   ): Promise<BroadcastStatsSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
-      const entity = await this.resolveChat(chatId);
+      const entity = await this.resolveChat(chatId, "part");
       if (!(entity instanceof Api.Channel)) {
         throw new Error("Broadcast stats are only available for channels");
       }
@@ -6386,7 +6410,7 @@ export class TelegramService {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(
       async () => {
-        const entity = await this.resolveChat(chatId);
+        const entity = await this.resolveChat(chatId, "part");
         if (!(entity instanceof Api.Channel)) {
           throw new Error("Megagroup stats are only available for supergroups");
         }
@@ -6478,7 +6502,7 @@ export class TelegramService {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const limit = Math.min(cursor.limit ?? 100, 1_000);
     return this.rateLimiter.execute(async () => {
-      const entity = await this.resolveChat(chatId);
+      const entity = await this.resolveChat(chatId, "part");
       if (!(entity instanceof Api.Channel)) {
         throw new Error("Channel updates are only available for channels/supergroups");
       }
@@ -6618,9 +6642,11 @@ export class TelegramService {
     adminId?: string,
   ): Promise<Array<{ link: string; title?: string; expired: boolean; revoked: boolean; usageCount: number }>> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const resolved = await this.resolvePeer(chatId);
+    const resolved = await this.resolvePeer(chatId, "part");
     const peer = await this.client.getInputEntity(resolved);
-    const admin = adminId ? await this.client.getInputEntity(await this.resolvePeer(adminId)) : new Api.InputUserSelf();
+    const admin = adminId
+      ? await this.client.getInputEntity(await this.resolvePeer(adminId, "part"))
+      : new Api.InputUserSelf();
     const result = await this.client.invoke(
       new Api.messages.GetExportedChatInvites({
         peer,
@@ -6929,7 +6955,7 @@ export class TelegramService {
           return keyOf((await toInput([ref]))[0]);
         } catch (e) {
           // Only "no such chat" means "not in the folder"; a flood wait or network error must fail the edit
-          if (!UNKNOWN_PEER_RE.test(e instanceof Error ? e.message : String(e))) throw e;
+          if (e instanceof AmbiguousChatError || !isUnknownPeerError(e)) throw e;
           // Unresolvable (e.g. a chat we left): fall back to the folder's own peers, only when unambiguous
           if (!numeric) return undefined;
           const byRaw = folder.filter((p) => rawId(p) === ref);
@@ -7573,7 +7599,7 @@ export class TelegramService {
 
   async getPeerStories(chatId: string): Promise<PeerStoriesSummary | null> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const response = await this.client?.invoke(new Api.stories.GetPeerStories({ peer }));
       if (!response) throw new Error("stories.GetPeerStories returned nothing");
@@ -7583,7 +7609,7 @@ export class TelegramService {
 
   async getStoriesById(chatId: string, ids: number[]): Promise<StoriesByIdSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const response = await this.client?.invoke(new Api.stories.GetStoriesByID({ peer, id: ids }));
       if (!response) throw new Error("stories.GetStoriesByID returned nothing");
@@ -7604,7 +7630,7 @@ export class TelegramService {
     },
   ): Promise<StoryViewsListSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const response = await this.client?.invoke(
         new Api.stories.GetStoryViewsList({
@@ -7636,7 +7662,7 @@ export class TelegramService {
 
   async getBoostsStatus(chatId: string): Promise<BoostsStatusSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const response = await this.client?.invoke(new Api.premium.GetBoostsStatus({ peer }));
       if (!response) throw new Error("premium.GetBoostsStatus returned nothing");
@@ -7649,7 +7675,7 @@ export class TelegramService {
     options: { gifts?: boolean; offset?: string; limit?: number } = {},
   ): Promise<BoostsListSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const response = await this.client?.invoke(
         new Api.premium.GetBoostsList({
@@ -8194,7 +8220,7 @@ export class TelegramService {
       const call = await this.resolveInputGroupCall(chatId);
       const ids: Api.TypeEntityLike[] = [];
       for (const id of options.ids ?? []) {
-        ids.push(await this.resolvePeer(id));
+        ids.push(await this.resolvePeer(id, "part"));
       }
       const response = await this.client?.invoke(
         new Api.phone.GetGroupParticipants({
@@ -8214,7 +8240,7 @@ export class TelegramService {
 
   async getStarsStatus(chatId: string): Promise<StarsStatusSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const response = await this.client?.invoke(new Api.payments.GetStarsStatus({ peer }));
       if (!response) throw new Error("payments.GetStarsStatus returned nothing");
@@ -8234,7 +8260,7 @@ export class TelegramService {
     } = {},
   ): Promise<StarsStatusSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const response = await this.client?.invoke(
         new Api.payments.GetStarsTransactions({
@@ -8314,7 +8340,7 @@ export class TelegramService {
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const client = this.client;
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     const resolved = await client.getInputEntity(peer);
     const result = await client.invoke(
       new Api.payments.GetSavedStarGifts({
@@ -8426,7 +8452,7 @@ export class TelegramService {
     nextOffset?: string;
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     const result = await this.client.invoke(
       new Api.payments.GetStarsSubscriptions({ peer, offset: opts.offset ?? "", missingBalance: opts.missingBalance }),
     );
@@ -8645,7 +8671,7 @@ export class TelegramService {
 
   async exportStoryLink(chatId: string, storyId: number): Promise<{ link: string }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const result = await this.client?.invoke(new Api.stories.ExportStoryLink({ peer, id: storyId }));
       if (!result) throw new Error("stories.ExportStoryLink returned nothing");
@@ -8689,7 +8715,7 @@ export class TelegramService {
 
   async getStoriesArchive(chatId: string, offsetId: number, limit: number): Promise<StoriesByIdSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const result = await this.client?.invoke(new Api.stories.GetStoriesArchive({ peer, offsetId, limit }));
       if (!result) throw new Error("stories.GetStoriesArchive returned nothing");
@@ -8713,7 +8739,7 @@ export class TelegramService {
   /** Discussion thread of a channel post; null when the post has none or does not exist. */
   async getDiscussionMessage(chatId: string, messageId: number): Promise<DiscussionMessageSummary | null> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       let result: Api.messages.TypeDiscussionMessage | undefined;
       try {
@@ -8738,7 +8764,7 @@ export class TelegramService {
 
   async getMessageReadParticipants(chatId: string, messageId: number): Promise<ReadParticipantsSummary> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       const result = await this.client?.invoke(new Api.messages.GetMessageReadParticipants({ peer, msgId: messageId }));
       if (!result) throw new Error("messages.GetMessageReadParticipants returned nothing");
@@ -8748,7 +8774,7 @@ export class TelegramService {
 
   async getOutboxReadDate(chatId: string, messageId: number): Promise<{ readAt: string | null }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const peer = await this.resolvePeer(chatId);
+    const peer = await this.resolvePeer(chatId, "part");
     return this.rateLimiter.execute(async () => {
       try {
         const result = await this.client?.invoke(new Api.messages.GetOutboxReadDate({ peer, msgId: messageId }));
@@ -8765,7 +8791,7 @@ export class TelegramService {
   }
 
   private async resolveInputGroupCall(chatId: string): Promise<Api.TypeInputGroupCall> {
-    const entity = await this.resolveChat(chatId);
+    const entity = await this.resolveChat(chatId, "part");
     let call: Api.TypeInputGroupCall | undefined;
     if (entity instanceof Api.Channel) {
       const full = await this.client?.invoke(new Api.channels.GetFullChannel({ channel: entity }));

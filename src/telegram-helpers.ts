@@ -63,6 +63,19 @@ export function extractMessageId(
   return undefined;
 }
 
+/** IDs of the messages a request with these random IDs has made, in its order. */
+export function sentMessageIds(result: Api.TypeUpdates | undefined, randomIds: bigInt.BigInteger[]): number[] {
+  if (!(result instanceof Api.Updates || result instanceof Api.UpdatesCombined)) return [];
+  const byRandomId = new Map(
+    result.updates.flatMap((u) => (u instanceof Api.UpdateMessageID ? [[String(u.randomId), u.id] as const] : [])),
+  );
+  return randomIds.flatMap((r) => {
+    // Telegram answers with the same 64 bits as a signed number.
+    const id = byRandomId.get(r.toString()) ?? byRandomId.get(r.subtract(bigInt(2).pow(64)).toString());
+    return id === undefined ? [] : [id];
+  });
+}
+
 /**
  * Extract the MessageMediaDice value and captured message ID from a SendMedia dice envelope.
  * Value is only present in UpdateNewMessage/UpdateNewChannelMessage; UpdateMessageID carries the ID only.

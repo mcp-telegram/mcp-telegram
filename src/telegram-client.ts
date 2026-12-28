@@ -25,14 +25,18 @@ import {
   ensureExtension,
   type FileInput,
   isKnownUndownloadable,
+  isRefusal,
   isUploadedFile,
   MediaReader,
   type MediaSource,
   mapMediaError,
+  mapPhotoError,
   nameWithSniffedExtension,
   notDownloadable,
   photoFileName,
+  photoInputFile,
   renamedInputFile,
+  sendUnconfirmed,
   TelegramMediaError,
   type UploadedFile,
   type UploadStreamOptions,
@@ -90,6 +94,7 @@ import {
   mergeBannedRights,
   pollOptionId,
   reactionToEmoji,
+  sentMessageIds,
   summarizeAllStories,
   summarizeBoostsList,
   summarizeBoostsStatus,
@@ -970,6 +975,12 @@ function pollAnswerAt(answers: Api.TypePollAnswer[], index: number): Api.PollAns
   return answer;
 }
 
+/** The file as a photo, see photoInputFile. */
+function uploadedPhoto(file: FileInput): Api.InputFile | Api.InputFileBig {
+  if (!isUploadedFile(file)) throw new Error("Only an uploaded file can be asked to go as a photo, not a local path");
+  return photoInputFile(file);
+}
+
 /** The answer by its identifier: a position may belong to another answer since the poll was read. */
 function pollAnswerById(answers: Api.TypePollAnswer[], id: string): Api.PollAnswer {
   const answer = (answers as Api.PollAnswer[]).find((a) => pollOptionId(a.option as Uint8Array) === id.toLowerCase());
@@ -1758,35 +1769,122 @@ export class TelegramService {
    * pinned on that path so supplying a name can never silently turn an
    * attachment into a re-compressed photo — extension-less paths already went
    * out as documents, and this keeps that contract.
+   *
+   * `opts.asPhoto` sends an uploaded JPEG, PNG or WebP as an ordinary photo: shown in the chat, but
+   * compressed by Telegram and without its name. It takes no local path: teleproto already sends
+   * .jpg and .png as photos. See sendPhotos.
    */
   async sendFile(
     chatId: string,
     filePath: FileInput,
     caption?: string,
-    opts: { fileName?: string } = {},
+    opts: { fileName?: string; asPhoto?: boolean } = {},
   ): Promise<void> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     const fileName = opts.fileName;
+    if (opts.asPhoto) {
+      await this.sendPhotos(chatId, [uploadedPhoto(filePath)], [caption ?? ""]);
+      return;
+    }
     // pi-lens-ignore: sql-injection
     await this.rateLimiter.execute(async () => {
       const resolved = await this.resolvePeer(chatId);
+      // The connection may be gone after the wait for a slot.
+      const client = this.client;
+      if (!client) throw new Error(NOT_CONNECTED_ERROR);
       if (isUploadedFile(filePath)) {
         // Bytes are already in Telegram; the InputFile name sets the document name and MIME.
         const name = fileName ?? nameWithSniffedExtension(filePath);
-        await this.client?.sendFile(resolved, { file: renamedInputFile(filePath, name), caption, forceDocument: true });
+        await client.sendFile(resolved, { file: renamedInputFile(filePath, name), caption, forceDocument: true });
         return;
       }
       if (fileName) {
         const { size } = await stat(filePath);
-        await this.client?.sendFile(resolved, {
+        await client.sendFile(resolved, {
           file: new CustomFile(fileName, size, filePath),
           caption,
           forceDocument: true,
         });
         return;
       }
-      await this.client?.sendFile(resolved, { file: filePath, caption });
+      await client.sendFile(resolved, { file: filePath, caption });
     }, `sendFile to ${chatId}`);
+  }
+
+  /**
+   * Publish uploaded images as one photo or as an album of photos; returns the message IDs.
+   *
+   * Telegram makes the photos first, and refuses a bad image there, before anything is published.
+   * The publication is one request with its own random IDs, so a repeat cannot make a duplicate.
+   * It is repeated only after a flood wait; with any other unknown outcome the caller is told to
+   * look at the chat.
+   */
+  private async sendPhotos(
+    chatId: string,
+    files: Array<Api.InputFile | Api.InputFileBig>,
+    captions: string[],
+    opts: { parseMode?: "md" | "html"; replyTo?: number; topicId?: number } = {},
+  ): Promise<number[]> {
+    const client = this.client;
+    // Uploaded files belong to the client that uploaded them, and it may be gone after a wait.
+    const run = <T>(what: string, call: (client: TelegramClient) => Promise<T>): Promise<T> =>
+      this.rateLimiter.execute(async () => {
+        if (!client || this.client !== client || !this.isConnected()) throw new Error(NOT_CONNECTED_ERROR);
+        return call(client);
+      }, `${what} to ${chatId}`);
+
+    const { peer, texts } = await run("sendPhotos:peer", async (c) => ({
+      peer: await c.getInputEntity(await this.resolvePeer(chatId)),
+      // Without parseMode the client's own parser is used, as in teleproto's sendFile.
+      texts: await Promise.all(
+        captions.map((caption) => _parseMessageText(c, caption, toParseMode(opts.parseMode) ?? c.parseMode ?? false)),
+      ),
+    }));
+    const randomIds = files.map(() => generateRandomBigInt());
+    const items: Api.InputSingleMedia[] = [];
+    for (const [i, file] of files.entries()) {
+      const made = await run("sendPhotos:prepare", (c) =>
+        c
+          .invoke(new Api.messages.UploadMedia({ peer, media: new Api.InputMediaUploadedPhoto({ file }) }))
+          .catch((e) => {
+            throw mapPhotoError(e);
+          }),
+      );
+      const photo = made instanceof Api.MessageMediaPhoto ? made.photo : undefined;
+      if (!(photo instanceof Api.Photo))
+        throw new Error("Telegram did not make a photo of the image. Nothing was sent.");
+      const { id, accessHash, fileReference } = photo;
+      const [message, entities] = texts[i] ?? ["", []];
+      items.push(
+        new Api.InputSingleMedia({
+          media: new Api.InputMediaPhoto({ id: new Api.InputPhoto({ id, accessHash, fileReference }) }),
+          randomId: randomIds[i],
+          message,
+          entities,
+        }),
+      );
+    }
+
+    const replyTo = buildReplyTo(opts.replyTo, opts.topicId);
+    const [first] = items;
+    const request =
+      items.length === 1 && first
+        ? new Api.messages.SendMedia({
+            peer,
+            media: first.media,
+            message: first.message,
+            randomId: first.randomId,
+            entities: first.entities,
+            replyTo,
+          })
+        : new Api.messages.SendMultiMedia({ peer, multiMedia: items, replyTo });
+    const updates = await run("sendPhotos", (c) =>
+      // Without teleproto's own retries, which would hide that the first try had an unknown outcome.
+      c.invoke(request as Api.messages.SendMultiMedia, undefined, { maxRetryCount: 0 }).catch((e) => {
+        throw isRefusal(e) ? e : sendUnconfirmed(e);
+      }),
+    );
+    return sentMessageIds(updates, randomIds);
   }
 
   async sendVoice(
@@ -2041,11 +2139,21 @@ export class TelegramService {
       parseMode?: "md" | "html";
       replyTo?: number;
       topicId?: number;
+      /** Send uploaded images as ordinary photos, all of them (see sendFile). */
+      asPhotos?: boolean;
     } = {},
   ): Promise<{ ids: number[] }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     if (items.length < 2 || items.length > 10) {
       throw new Error("Album requires 2-10 items");
+    }
+    if (opts.asPhotos) {
+      // Photos and documents do not mix in one album, so an item that is no photo stops the call.
+      const photos = items.map((it) => uploadedPhoto(it.filePath));
+      const captions = items.map((it, i) => (i === 0 ? (opts.caption ?? it.caption ?? "") : (it.caption ?? "")));
+      const ids = await this.sendPhotos(chatId, photos, captions, opts);
+      if (ids.length === 0) throw sendUnconfirmed(new Error("no message IDs in the answer"));
+      return { ids };
     }
     const client = this.client;
     // pi-lens-ignore: sql-injection

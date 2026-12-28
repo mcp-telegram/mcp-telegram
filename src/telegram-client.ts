@@ -623,7 +623,7 @@ export type MessageLinkResult = { status: "ok"; link: string } | { status: "no_l
 /** Tool text for a getMessageLink outcome; shared by the stdio and hosted tool handlers. */
 export function messageLinkText(result: MessageLinkResult): string {
   if (result.status === "no_links") {
-    return "No link: Telegram has message links only in channels and supergroups, not in private chats and basic groups.";
+    return "No link: Telegram has message links only in channels and supergroups, not in private chats, basic groups and direct messages of a channel.";
   }
   if (result.status === "no_message") {
     return "No link: this chat has no message with this ID. It may have been deleted, or the ID may come from another chat.";
@@ -3011,17 +3011,29 @@ export class TelegramService {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
     return this.rateLimiter.execute(async () => {
       const entity = await this.resolveChat(chatId);
-      if (entity instanceof Api.User || entity instanceof Api.Chat) return { status: "no_links" };
-      if (!(entity instanceof Api.Channel)) {
-        throw new Error("Message links are only available for channels and supergroups");
+      if (entity instanceof Api.User || entity instanceof Api.Chat || entity instanceof Api.Community) {
+        return { status: "no_links" };
       }
+      if (!(entity instanceof Api.Channel)) {
+        const forbidden =
+          entity instanceof Api.ChannelForbidden ||
+          entity instanceof Api.ChatForbidden ||
+          entity instanceof Api.CommunityForbidden;
+        throw new Error(
+          forbidden ? "No link: this account has no access to the chat any more" : "No link: the chat is not available",
+        );
+      }
+      // Direct messages of a channel are a channel of their own, but without links.
+      if (entity.monoforum) return { status: "no_links" };
       let result: Api.ExportedMessageLink | undefined;
       try {
         result = await this.client?.invoke(
           new Api.channels.ExportMessageLink({ channel: entity, id: messageId, thread }),
         );
       } catch (e) {
-        if (rpcCode(e) === "MESSAGE_ID_INVALID") return { status: "no_message" };
+        const code = rpcCode(e);
+        if (code === "MESSAGE_ID_INVALID") return { status: "no_message" };
+        if (code === "CHANNEL_MONOFORUM_UNSUPPORTED") return { status: "no_links" };
         throw e;
       }
       if (!result) throw new Error("Failed to export message link");

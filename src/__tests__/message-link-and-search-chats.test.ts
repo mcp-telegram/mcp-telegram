@@ -61,8 +61,18 @@ describe("getMessageLink", () => {
       channel(777),
     );
 
-  it("answers 'no_links' for a private chat and a basic group without asking Telegram", async () => {
-    for (const entity of [user, group]) {
+  it("answers 'no_links' for a chat of a kind that has none, without asking Telegram", async () => {
+    const directMessages = channel(778);
+    directMessages.monoforum = true;
+    const community = new Api.Community({
+      id: bigInt(555),
+      accessHash: bigInt(1),
+      title: "Community",
+      photo: new Api.ChatPhotoEmpty(),
+      date: 0,
+      creator: true,
+    });
+    for (const entity of [user, group, directMessages, community]) {
       const service = makeService(
         {
           invoke: async () => {
@@ -79,10 +89,24 @@ describe("getMessageLink", () => {
     assert.deepStrictEqual(await failing("MESSAGE_ID_INVALID").getMessageLink("@c", 1), { status: "no_message" });
   });
 
+  it("answers 'no_links' when only Telegram knows that these are direct messages of a channel", async () => {
+    assert.deepStrictEqual(await failing("CHANNEL_MONOFORUM_UNSUPPORTED").getMessageLink("-1001", 1), {
+      status: "no_links",
+    });
+  });
+
   it("still fails on other errors and on a chat it cannot use", async () => {
     await assert.rejects(failing("CHANNEL_PRIVATE").getMessageLink("@c", 1), /CHANNEL_PRIVATE/);
-    const forbidden = new Api.ChannelForbidden({ id: bigInt(1), accessHash: bigInt(1), title: "Gone" });
-    await assert.rejects(makeService({}, forbidden).getMessageLink("-1001", 1), /only available for channels/);
+    const gone = { id: bigInt(1), accessHash: bigInt(1), title: "Gone" };
+    for (const forbidden of [
+      new Api.ChannelForbidden(gone),
+      new Api.ChatForbidden(gone),
+      new Api.CommunityForbidden(gone),
+    ]) {
+      await assert.rejects(makeService({}, forbidden).getMessageLink("-1001", 1), /no access to the chat/);
+    }
+    const empty = new Api.ChatEmpty({ id: bigInt(1) });
+    await assert.rejects(makeService({}, empty).getMessageLink("x", 1), /chat is not available/);
   });
 
   it("the tool prints the link or the reason, and reports real failures as errors", async () => {

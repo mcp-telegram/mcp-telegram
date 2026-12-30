@@ -147,6 +147,26 @@ describe("an uploaded image as a photo", () => {
 });
 
 describe("a photo is never sent twice", () => {
+  it("an album that is not confirmed in full is unconfirmed", async () => {
+    for (const [photos, confirmed] of [
+      [2, 0],
+      [2, 1],
+      [3, 2],
+      [10, 9],
+    ]) {
+      const f = setup();
+      const invoke = f.client.invoke;
+      f.client.invoke = async (...args: Parameters<typeof invoke>) => {
+        const answer = await invoke(...args);
+        if (answer instanceof Api.Updates) answer.updates = answer.updates.slice(0, confirmed);
+        return answer;
+      };
+      const album = f.album(Array.from({ length: photos }, () => JPEG));
+      await assert.rejects(album, (e: Coded) => e.code === "SEND_UNCONFIRMED", `${confirmed} of ${photos}`);
+      assert.equal(f.published.length, 1);
+    }
+  });
+
   for (const kind of ["photo", "album"] as const) {
     const send = (f: ReturnType<typeof setup>) => (kind === "photo" ? f.photo() : f.album([JPEG, PNG]));
     const request = {} as never;

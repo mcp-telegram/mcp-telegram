@@ -6,7 +6,7 @@ import { RPCMessageToError } from "teleproto/errors/index.js";
 import { StringSession } from "teleproto/sessions/index.js";
 import { Api } from "teleproto/tl/index.js";
 import { CHANGING_HANDS } from "../seen-usernames.js";
-import { TelegramService } from "../telegram-client.js";
+import { ChatLookupError, TelegramService } from "../telegram-client.js";
 
 type Pending = { request: Api.AnyRequest; resolve(x: unknown): void; reject(e: Error): void };
 type Internals = {
@@ -18,6 +18,9 @@ type Internals = {
   usernames: { known: Map<string, unknown> };
   foundBy: Map<string, unknown>;
   entityCache: Map<string, unknown>;
+  sessionString: string;
+  adoptUsernames: () => void;
+  dropDeadClient: () => Promise<void>;
 };
 
 const user = (id: number, username?: string, extra: object = {}) =>
@@ -55,6 +58,20 @@ describe("username answers that come together with others", () => {
   /** Puts the replaced network under `client`. */
   let connect: () => void;
   const inner = () => service as unknown as Internals;
+  const refusal = (call: Promise<unknown>) =>
+    call.then(
+      () => assert.fail("it was sent"),
+      (e: unknown) => e as Error,
+    );
+  /** Refused for good, naming the chat that was read and the one that would have got it. */
+  const notTheOneRead = async (call: Promise<unknown>) => {
+    const e = await refusal(call);
+    assert.ok(e instanceof ChatLookupError, String(e));
+    assert.match(
+      e.message,
+      /^Multiple chats match "newshub"\. Nothing was done.*\n {2}Newshub Desk .*\(9\)\n {2}.*\(2\)$/i,
+    );
+  };
 
   beforeEach(() => {
     [sent, read, asked, script, titled] = [[], [], [], [], []];
@@ -457,6 +474,122 @@ describe("username answers that come together with others", () => {
       await service.getContactStatus("newshub").catch(() => {});
       await look();
       assert.deepEqual([sent, read], [[], ["9", "2"]]);
+      await notTheOneRead(send());
+      await notTheOneRead(service.sendMessage("Newshub", "x"));
+      assert.deepEqual(sent, []);
+    });
+
+    it("an answer stays out of the chat of the username when a part of a title was read before it", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      script = [(p) => p.reject(free)];
+      await look();
+      await notTheOneRead(send());
+      await notTheOneRead(send());
+      // The chat read before is reached by its ID, and the newcomer by the address.
+      await service.sendMessage("@newshub", "x");
+      assert.deepEqual([read, sent], [["9"], ["2"]]);
+    });
+
+    it("nor does it go there when the answer to the sending call comes while the chat is read", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      let show = () => {};
+      dialogs = { asked: false, until: new Promise((resolve) => (show = resolve)) };
+      const held: Pending[] = [];
+      script = [(p) => p.reject(free), (p) => held.push(p)];
+      const reading = look();
+      await until(() => dialogs?.asked === true);
+      const sending = refusal(send());
+      await until(() => held.length === 1);
+      show();
+      await reading;
+      held[0].resolve(owner);
+      await sending;
+      await notTheOneRead(send());
+      assert.deepEqual([read, sent], [["9"], []]);
+    });
+
+    it("nor when another reading call has rewritten what the name stands for", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      const held: Pending[] = [];
+      script = [(p) => held.push(p), (p) => p.reject(free)];
+      const slow = look();
+      await until(() => held.length === 1);
+      await look();
+      held[0].resolve(owner);
+      await refused(slow);
+      await look(); // the name is a username by now
+      assert.deepEqual(read, ["9", "2"]);
+      await notTheOneRead(send());
+      assert.deepEqual(sent, []);
+    });
+
+    it("nor by a call that takes a name for a username only", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      script = [(p) => p.reject(free)];
+      await look();
+      for (const change of [
+        () => service.createPoll("newshub", "q", ["a", "b"]),
+        () => service.reportSpam("newshub"),
+        () => service.blockUser("newshub"),
+        () => service.addContact("newshub", "A"),
+      ]) {
+        const e = await refusal(change());
+        assert.ok(e instanceof ChatLookupError, String(e));
+        assert.match(e.message, /^Multiple chats match "newshub"\. Nothing was done.*Newshub Desk .*\(9\)/s);
+      }
+      await service.getProfile("newshub").catch((e: unknown) => assert.ok(!(e instanceof ChatLookupError), String(e)));
+    });
+
+    it("an explicit username is still joined, and one unclear invitee does not hold up the others", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      script = [(p) => p.reject(free)];
+      await look();
+      for (const address of ["@newshub", "https://t.me/newshub"]) {
+        await assert.rejects(service.joinChat(address), (e: unknown) => !(e instanceof ChatLookupError), address);
+      }
+      assert.ok((await refusal(service.joinChat("newshub"))) instanceof ChatLookupError);
+      const invited: unknown[] = [];
+      const invoke = client.invoke.bind(client);
+      (client as { invoke: unknown }).invoke = async (request: unknown, ...rest: []) => {
+        if (!(request instanceof Api.messages.CreateChat)) return invoke(request as never, ...rest);
+        invited.push(...request.users.map((u) => String((u as Api.InputUser).userId)));
+        throw new Error("enough");
+      };
+      await assert.rejects(service.createGroup({ title: "t", users: ["newshub", "@newshub"] }), /enough/);
+      assert.deepEqual(invited, ["2"]);
+    });
+
+    it("says why nobody could be invited: the flood wait first, then the unclear name", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub: No user has it" })];
+      script = [(p) => p.reject(free)];
+      await look();
+      const create = async (...users: string[]) => (await refusal(service.createGroup({ title: "t", users }))).message;
+      assert.match(await create("newshub"), /several chats match/);
+      const getEntity = client.getEntity;
+      (client as { getEntity: unknown }).getEntity = async () => {
+        throw Object.assign(new Error("A wait of 3600 seconds is required"), { errorMessage: "FLOOD_WAIT_3600" });
+      };
+      assert.match(await create("newshub", "@friend"), /FLOOD_WAIT_3600/);
+      client.getEntity = getEntity;
+    });
+
+    it("nor after the same account has reconnected; another login starts anew", async () => {
+      titled = [user(9, "someone_else", { firstName: "Newshub Desk" })];
+      script = [(p) => p.reject(free)];
+      await look();
+      const reconnect = async (session: string) => {
+        await inner().dropDeadClient();
+        inner().sessionString = session;
+        inner().client = client = inner().createClient(new StringSession(""));
+        Object.assign(service, { connected: true });
+        inner().adoptUsernames();
+        connect();
+      };
+      await reconnect(inner().sessionString);
+      await notTheOneRead(send());
+      await reconnect("another login");
+      await send();
+      assert.deepEqual(sent, ["2"]);
     });
 
     it("a late answer to a replaced client does not touch a title found on the new one", async () => {

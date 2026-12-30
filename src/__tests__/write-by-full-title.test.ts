@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import bigInt from "big-integer";
 import { Api } from "teleproto";
-import { TelegramService } from "../telegram-client.js";
+import { ChatLookupError, TelegramService } from "../telegram-client.js";
 import { registerTools } from "../tools/index.js";
 
 /**
@@ -13,6 +13,7 @@ import { registerTools } from "../tools/index.js";
  */
 /** Before adding one: it must not send, change, mark as read or spend a quota. */
 const READERS = [
+  "downloadProfilePhoto",
   "exportStoryLink",
   "getAdminLog",
   "getBoostsList",
@@ -38,6 +39,7 @@ const READERS = [
   "getPeerStories",
   "getPollResults",
   "getPollVoters",
+  "getProfile",
   "getReplies",
   "getSavedMusic",
   "getSavedStarGifts",
@@ -119,7 +121,38 @@ function setup(...titles: string[]) {
   const asGroups = () => {
     for (const d of dialogs) Object.assign(d, { entity: group(10, d.title) });
   };
-  return { service, asGroups, sent, read, lookups: () => lookups };
+  /** A chat that turns up later: as a dialog, or as the owner of the username. */
+  const add = (title: string, id: number) => {
+    dialogs.push({ title, entity: new Api.User({ id: bigInt(id), accessHash: bigInt(1), firstName: title }) });
+  };
+  const own = (username: string, id: number) => {
+    const user = new Api.User({ id: bigInt(id), accessHash: bigInt(1), firstName: "Stranger", username });
+    client.getEntity = async (ref: unknown) => {
+      if (String(ref).toLowerCase() === username) return user;
+      if (ref instanceof Api.User) return ref;
+      throw new Error(`No user has "${String(ref)}" as username`);
+    };
+  };
+  const rename = (i: number, title: string) => {
+    const { id, accessHash } = dialogs[i].entity;
+    dialogs[i] = { title, entity: new Api.User({ id, accessHash, firstName: title }) };
+  };
+  const remove = (i: number) => void dialogs.splice(i, 1);
+  /** The next list of dialogs is made only when it is let through. */
+  const holdNextDialogs = () => {
+    let show = () => {};
+    let ask = () => {};
+    const asked = new Promise<void>((resolve) => (ask = resolve));
+    const shown = new Promise<void>((resolve) => (show = resolve));
+    client.getDialogs = async () => {
+      client.getDialogs = async () => dialogs;
+      ask();
+      await shown;
+      return dialogs;
+    };
+    return { asked, show: () => show() };
+  };
+  return { service, asGroups, add, own, rename, remove, holdNextDialogs, sent, read, lookups: () => lookups };
 }
 
 const refusal = async (action: Promise<unknown>) => {
@@ -127,6 +160,7 @@ const refusal = async (action: Promise<unknown>) => {
     () => assert.fail("it was done"),
     (e: unknown) => e,
   );
+  assert.ok(err instanceof ChatLookupError, String(err));
   return (err as Error).message;
 };
 
@@ -208,6 +242,74 @@ describe("sending and changing takes a chat by its full name only", () => {
     await t.service.getMessageById("ann", 1);
     await t.service.searchMessages("ann", "x", 5);
     assert.equal(t.read.length, 5);
+  });
+
+  it("an answer to a chat read by a part of its name does not go to a newcomer called so", async () => {
+    const newcomers: Array<[string, (t: ReturnType<typeof setup>) => void]> = [
+      ["Ann (42)", (t) => t.add("Ann", 42)],
+      ["Stranger (@ann) (42)", (t) => t.own("ann", 42)],
+    ];
+    for (const [shown, appear] of newcomers) {
+      const t = setup("Joanna");
+      await t.service.getMessages("ann", 5);
+      appear(t);
+      for (const attempt of [1, 2]) {
+        const ref = attempt === 1 ? "ann" : "ANN";
+        const message = await refusal(t.service.sendMessage(ref, "hi"));
+        assert.ok(message.startsWith(`Multiple chats match "${ref}". Nothing was done`), message);
+        assert.ok(message.endsWith(`\n  Joanna (10)\n  ${shown}`), message);
+        await t.service.getMessages("ann", 5); // still the chat that was read
+      }
+      assert.deepEqual([t.sent, t.read], [[], ["Joanna", "Joanna", "Joanna"]]);
+
+      const unread = setup("Joanna");
+      appear(unread);
+      await unread.service.sendMessage("ann", "hi");
+      assert.deepEqual(unread.sent, [shown.split(" ")[0]], "nothing else was read under this name");
+    }
+  });
+
+  it("nor when a second reading call, begun at the same time, has found the newcomer", async () => {
+    const t = setup("Joanna");
+    const late = t.holdNextDialogs();
+    const second = t.service.getMessages("ann", 5);
+    await late.asked;
+    await t.service.getMessages("ann", 5);
+    t.add("Ann", 42);
+    late.show();
+    await second;
+    assert.deepEqual(t.read, ["Joanna", "Ann"]);
+    assert.match(
+      await refusal(t.service.sendMessage("ann", "hi")),
+      /^Multiple chats match "ann".*\n {2}Joanna \(10\)\n {2}Ann \(42\)$/s,
+    );
+    assert.deepEqual(t.sent, []);
+  });
+
+  it("nor when calls at the same time have read two chats by the same part", async () => {
+    const t = setup("Joanna");
+    const late = t.holdNextDialogs();
+    const second = t.service.getMessages("ann", 5);
+    await late.asked;
+    await t.service.getMessages("ann", 5);
+    t.remove(0);
+    t.add("Hannah", 42);
+    late.show();
+    await second;
+    t.rename(0, "Ann");
+    assert.match(
+      await refusal(t.service.sendMessage("ann", "hi")),
+      /^Multiple chats match "ann".*\n {2}Joanna \(10\)\n {2}Ann \(42\)$/s,
+    );
+    assert.deepEqual([t.sent, t.read], [[], ["Joanna", "Hannah"]]);
+  });
+
+  it("the chat that was read is written to once it is called so itself", async () => {
+    const t = setup("Joanna");
+    await t.service.getMessages("ann", 5);
+    t.rename(0, "Ann");
+    await t.service.sendMessage("ann", "hi");
+    assert.equal(t.sent.length, 1);
   });
 
   it("a tool passes the refusal on, though it takes other errors with such words for a missing Premium", async () => {

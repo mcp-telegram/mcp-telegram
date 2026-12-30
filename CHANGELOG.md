@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.59.2](https://github.com/mcp-telegram/mcp-telegram/compare/v1.59.1...v1.59.2) (2026-12-30)
+
+
+### Fixed
+
+* an answer goes to the chat that was read, not to another one that goes by the same words ([#222](https://github.com/mcp-telegram/mcp-telegram/issues/222)) ([9bda975](https://github.com/mcp-telegram/mcp-telegram/commit/9bda975ea01bf6de5ebfcb783655b19620ce6825))
+
 ## [1.59.1](https://github.com/mcp-telegram/mcp-telegram/compare/v1.59.0...v1.59.1) (2026-12-28)
 
 

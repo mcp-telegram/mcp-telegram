@@ -630,7 +630,7 @@ export type MessageLinkResult = { status: "ok"; link: string } | { status: "no_l
 /** Tool text for a getMessageLink outcome; shared by the stdio and hosted tool handlers. */
 export function messageLinkText(result: MessageLinkResult): string {
   if (result.status === "no_links") {
-    return "No link: Telegram has message links only in channels and supergroups, not in private chats, basic groups and direct messages of a channel.";
+    return "No link: Telegram has message links only in channels and supergroups, not in private chats, basic groups, communities and direct messages of a channel.";
   }
   if (result.status === "no_message") {
     return "No link: this chat has no message with this ID. It may have been deleted, or the ID may come from another chat.";
@@ -860,6 +860,15 @@ const CLIENT_CHANGED_ERROR = "The Telegram connection changed during the call; t
 /** Deliberately free of "not found" wording: callers treat only unknown-chat errors as final. */
 const DIALOG_LIST_UNFINISHED =
   "The account's chat list could not be read in full yet (Telegram is slow or rate-limiting); try again in a minute, or use the @username.";
+
+/** A name as the search among titles compares it. */
+const partKey = (ref: string): string => oneLine(ref).toLowerCase();
+
+/** A chat as a refusal lists it. */
+function chatLine(chat: ChatEntity): { id: string; line: string } {
+  const id = markedPeerId(chat);
+  return { id, line: `  ${oneLine(entityName(chat) ?? ("title" in chat ? chat.title : "")) || "no name"} (${id})` };
+}
 
 const cannotFindChatError = (chatId: string) =>
   new ChatLookupError(
@@ -1103,6 +1112,11 @@ export class TelegramService {
   /** What a chat name without "@" turned out to be on this connection. It stays that. */
   private foundBy = new Map<string, "username" | "title" | "part of title">();
   /**
+   * Chats that reading calls have found by a part of the title, by ID (see assertIsWhatWasRead): more
+   * than one if calls at the same time saw different lists. Kept until another login or a restart.
+   */
+  private readByPart = new Map<string, Map<string, string>>();
+  /**
    * Until when searchChats answers without descriptions (see addChatDescriptions). Kept per client,
    * so it never reaches another account; a reconnect forgets it at the cost of a refused request
    * (one per search running at that moment).
@@ -1318,7 +1332,10 @@ export class TelegramService {
 
   /** A client of `sessionString` comes into use: names found for another account are not for it. */
   private adoptUsernames(): void {
-    if (this.usernamesSession !== this.sessionString) this.usernames.reset();
+    if (this.usernamesSession !== this.sessionString) {
+      this.usernames.reset();
+      this.readByPart.clear();
+    }
     this.usernamesSession = this.sessionString;
   }
 
@@ -2162,7 +2179,8 @@ export class TelegramService {
       const photos = items.map((it) => uploadedPhoto(it.filePath));
       const captions = items.map((it, i) => (i === 0 ? (opts.caption ?? it.caption ?? "") : (it.caption ?? "")));
       const ids = await this.sendPhotos(chatId, photos, captions, opts);
-      if (ids.length === 0) throw sendUnconfirmed(new Error("no message IDs in the answer"));
+      if (ids.length !== photos.length)
+        throw sendUnconfirmed(new Error(`${ids.length} message IDs for ${photos.length} photos`));
       return { ids };
     }
     const client = this.client;
@@ -3378,7 +3396,10 @@ export class TelegramService {
     const cached = this.entityCache.get(chatId);
     // A chat that a reading call found by a part of its title is not good enough to write to.
     const isKnownWell = match === "part" || this.foundBy.get(chatId) !== "part of title";
-    if (cached && isKnownWell && this.isStillAt(client, chatId, cached)) return cached;
+    if (cached && isKnownWell && this.isStillAt(client, chatId, cached)) {
+      if (match === "full") this.assertIsWhatWasRead(chatId, cached);
+      return cached;
+    }
 
     // An address is nothing else: a chat titled "@name" may belong to anyone.
     // Nor does what was a username turn into the title of some other chat.
@@ -3406,6 +3427,7 @@ export class TelegramService {
       }
       entity ??= await client.getEntity(chatId);
       this.assertSameClient(client);
+      if (match === "full") this.assertIsWhatWasRead(chatId, entity);
       this.entityCache.set(chatId, entity);
       if (!isAddress(chatId)) this.foundBy.set(chatId, "username");
       return entity;
@@ -3442,9 +3464,15 @@ export class TelegramService {
     }
     const named = exact.length > 0 ? exact : similar;
     if (named.length === 1 && named[0].entity) {
+      if (match === "full") this.assertIsWhatWasRead(chatId, named[0].entity);
       this.entityCache.set(chatId, named[0].entity);
       const kind = exact.length > 0 ? "title" : "part of title";
       this.foundBy.set(chatId, kind);
+      if (kind === "part of title") {
+        const { id, line } = chatLine(named[0].entity);
+        const key = partKey(chatId);
+        this.readByPart.set(key, (this.readByPart.get(key) ?? new Map()).set(id, line));
+      }
       // Unless another call that is still asking finds that it is a username.
       this.seenUsernames.get(client)?.ifFound(chatId, () => {
         if (this.client !== client || this.foundBy.get(chatId) !== kind) return;
@@ -3460,6 +3488,27 @@ export class TelegramService {
     }
 
     throw cannotFindChatError(chatId);
+  }
+
+  /**
+   * The words that a reading call took for a part of a chat's title may lead to another chat now: a
+   * newcomer is called so, or has the username. An answer to what was read must not go there. This
+   * does not depend on the caches of names, which calls that run at the same time rewrite.
+   */
+  private assertIsWhatWasRead(ref: string, entity: ChatEntity): void {
+    const found = chatLine(entity);
+    const others = this.otherThanRead(ref, found.id);
+    if (others.length === 0) return;
+    throw new AmbiguousChatError(
+      `Multiple chats match "${oneLine(ref)}". Nothing was done: ${others.length === 1 ? "the first one was" : "the others were"} found before by a part of the name, and the last one goes by it. ` +
+        `Ask the user which chat is meant, then repeat with its ID:\n${[...others, found.line].join("\n")}`,
+    );
+  }
+
+  /** Chats read by `ref` as a part of their title, as a refusal lists them, except `id`. */
+  private otherThanRead(ref: string, id?: string): string[] {
+    const read = isAddress(ref) ? undefined : this.readByPart.get(partKey(ref));
+    return [...(read ?? [])].filter(([other]) => other !== id).map(([, line]) => line);
   }
 
   /**
@@ -3621,11 +3670,21 @@ export class TelegramService {
 
   /**
    * A numeric ID goes through the resolver (checked identity, dialogs, contract for bare
-   * numbers); anything else (username, phone, "me") is passed on to teleproto as before.
+   * numbers); anything else (username, phone, "me") is passed on to teleproto as before. `match` is
+   * "part" only where nothing is sent or changed, as in resolveChat.
    */
-  private async numericSafe(ref: string): Promise<string | ChatEntity | Api.TypeInputPeer> {
+  private async numericSafe(ref: string, match: TitleMatch = "full"): Promise<string | ChatEntity | Api.TypeInputPeer> {
     const id = normalizeChatRef(ref);
-    return NUMERIC_ID_RE.test(id) ? this.resolveNumericPeer(id) : id;
+    if (NUMERIC_ID_RE.test(id)) return this.resolveNumericPeer(id);
+    // Here a name can only be a username, which is somebody else than the chat that was read.
+    const read = match === "full" ? this.otherThanRead(id) : [];
+    if (read.length > 0) {
+      throw new AmbiguousChatError(
+        `Multiple chats match "${oneLine(id)}". Nothing was done: these were found before by a part of the name, and here it would be taken for a username. ` +
+          `Repeat with the ID, or with "@" for the username:\n${read.join("\n")}`,
+      );
+    }
+    return id;
   }
 
   /**
@@ -4548,7 +4607,7 @@ export class TelegramService {
     businessLocation?: string;
   }> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.client.getEntity(await this.numericSafe(userId));
+    const entity = await this.client.getEntity(await this.numericSafe(userId, "part"));
     if (!(entity instanceof Api.User)) throw new Error("Entity is not a user");
 
     const inputEntity = await this.client.getInputEntity(entity);
@@ -4642,7 +4701,7 @@ export class TelegramService {
     options?: { isBig?: boolean; savePath?: string },
   ): Promise<{ buffer: Buffer; mimeType: string } | { filePath: string } | null> {
     if (!this.client || !this.connected) throw new Error(NOT_CONNECTED_ERROR);
-    const entity = await this.client.getEntity(await this.numericSafe(entityId));
+    const entity = await this.client.getEntity(await this.numericSafe(entityId, "part"));
 
     const buffer = (await this.client.downloadProfilePhoto(entity, {
       isBig: options?.isBig !== false,
@@ -5482,7 +5541,11 @@ export class TelegramService {
     // Public channel/group by username
     const username = target.replace(/^@/, "").replace(/^https?:\/\/t\.me\//, "");
     // A numeric ID is checked like everywhere else (teleproto could pick a chat by display name).
-    const entity = await this.client.getEntity(await this.numericSafe(username));
+    // With "@" or as a link it is certainly a username, whatever was read by the same word.
+    const isUsername = username !== target && !NUMERIC_ID_RE.test(normalizeChatRef(username));
+    const entity = await this.client.getEntity(
+      isUsername ? normalizeChatRef(username) : await this.numericSafe(username),
+    );
 
     if (entity instanceof Api.Chat) {
       throw new Error("Basic groups cannot be joined by username; use an invite link instead.");
@@ -5521,6 +5584,7 @@ export class TelegramService {
     // Users that never made it into the group, with the reason. The group exists either way, so
     // these are reported next to a successful result instead of turning it into an error.
     const notInvited: Array<{ user: string; reason: string }> = [];
+    let stoppedBy: string | undefined;
     const resolveInvitees = async (): Promise<Array<{ user: string; input: Api.InputUser }>> => {
       const resolved: Array<{ user: string; input: Api.InputUser }> = [];
       for (const [i, u] of users.entries()) {
@@ -5535,6 +5599,11 @@ export class TelegramService {
             notInvited.push({ user: u, reason: "not a user" });
           }
         } catch (e) {
+          // First, as its text names chats, and a name can hold any words.
+          if (e instanceof AmbiguousChatError) {
+            notInvited.push({ user: u, reason: 'several chats match, pass the ID or the username with "@"' });
+            continue;
+          }
           if (isEntityNotFound(e)) {
             notInvited.push({ user: u, reason: "user not found" });
             continue;
@@ -5542,6 +5611,7 @@ export class TelegramService {
           // A flood wait, a dead session or a network failure is not about this user: keep the
           // real reason and stop asking Telegram for the rest instead of hammering it.
           const reason = rpcErrorReason(e);
+          stoppedBy = reason;
           for (const rest of users.slice(i)) notInvited.push({ user: rest, reason });
           break;
         }
@@ -5629,8 +5699,9 @@ export class TelegramService {
 
     if (inputUsers.length === 0) {
       // A flood wait or a dead session during lookup is the real cause; "no valid user" would hide it.
-      const blocking = notInvited.find((n) => n.reason !== "user not found" && n.reason !== "not a user");
-      if (blocking) throw new Error(`Could not look up the users to create a basic group: ${blocking.reason}`);
+      const blocking =
+        stoppedBy ?? notInvited.find((n) => n.reason !== "user not found" && n.reason !== "not a user")?.reason;
+      if (blocking) throw new Error(`Could not look up the users to create a basic group: ${blocking}`);
       throw new Error("At least one valid user is required to create a basic group");
     }
 

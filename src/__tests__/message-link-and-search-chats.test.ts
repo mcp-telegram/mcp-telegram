@@ -131,6 +131,9 @@ describe("getMessageLink", () => {
     const priv = await call(makeService({}, user));
     assert.ok(!priv.isError);
     assert.strictEqual(priv.content[0].text, messageLinkText({ status: "no_links" }));
+    for (const kind of ["private chats", "basic groups", "communities", "direct messages of a channel"]) {
+      assert.ok(priv.content[0].text?.includes(kind), kind);
+    }
     assert.strictEqual((await call(failing("CHANNEL_PRIVATE"))).isError, true);
   });
 });

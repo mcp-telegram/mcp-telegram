@@ -4586,7 +4586,11 @@ export class TelegramService {
   private getParticipantRole(p: Api.TypeChannelParticipant): string {
     if (p instanceof Api.ChannelParticipantCreator) return "creator";
     if (p instanceof Api.ChannelParticipantAdmin) return "admin";
-    if (p instanceof Api.ChannelParticipantBanned) return "banned";
+    if (p instanceof Api.ChannelParticipantBanned) {
+      // Also sent for members with partial restrictions; only viewMessages keeps the user out of the chat.
+      if (p.bannedRights.viewMessages) return "banned";
+      return p.left ? "left" : "restricted";
+    }
     if (p instanceof Api.ChannelParticipantLeft) return "left";
     return "member";
   }

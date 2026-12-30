@@ -208,7 +208,7 @@ export function registerChatTools(server: McpServer, telegram: TelegramService) 
     "telegram-get-my-role",
     {
       description:
-        "Get your role in a chat. Returns one of: creator, admin, member, banned, left or not a member (channels/supergroups), user (private chats), or unknown.",
+        "Get your role in a chat. Returns one of: creator, admin, member, restricted, banned, left or not a member (channels/supergroups), user (private chats), or unknown.",
       inputSchema: {
         chatId: z.string().describe("Chat ID or username"),
       },

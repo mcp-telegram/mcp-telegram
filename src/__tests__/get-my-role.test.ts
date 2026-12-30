@@ -131,3 +131,66 @@ describe("getMyRole", () => {
     assert.equal(result.role, "member");
   });
 });
+
+/**
+ * `channelParticipantBanned` covers both a ban and a partial restriction: only `view_messages`
+ * in the banned rights keeps the user out of the chat.
+ */
+function makeBannedParticipant(rights: { viewMessages?: boolean; sendMedia?: boolean }, left = false) {
+  return new Api.ChannelParticipantBanned({
+    left,
+    peer: new Api.PeerUser({ userId: bigInt(5) }),
+    kickedBy: bigInt(2),
+    date: 0,
+    bannedRights: new Api.ChatBannedRights({ ...rights, untilDate: 0 }),
+  });
+}
+
+const bannedParticipantCases = [
+  {
+    name: "a user who may not view messages is banned",
+    participant: makeBannedParticipant({ viewMessages: true }, true),
+    role: "banned",
+  },
+  {
+    name: "a member with partial restrictions is restricted",
+    participant: makeBannedParticipant({ sendMedia: true }),
+    role: "restricted",
+  },
+  {
+    name: "a restricted user who is no longer in the chat has left",
+    participant: makeBannedParticipant({ sendMedia: true }, true),
+    role: "left",
+  },
+];
+
+describe("role of a channelParticipantBanned", () => {
+  for (const { name, participant, role } of bannedParticipantCases) {
+    it(`getMyRole: ${name}`, async () => {
+      const service = makeService(
+        makeChannel(),
+        async () => new Api.channels.ChannelParticipant({ participant, chats: [], users: [] }),
+        [],
+      );
+
+      const result = await service.getMyRole("@test");
+      assert.equal(result.role, role);
+    });
+
+    it(`getChatMembers: ${name}`, async () => {
+      const service = makeService(
+        makeChannel(),
+        async () =>
+          new Api.channels.ChannelParticipants({
+            count: 1,
+            participants: [participant],
+            chats: [],
+            users: [new Api.User({ id: bigInt(5), firstName: "Ann" })],
+          }),
+        [],
+      );
+
+      assert.deepEqual(await service.getChatMembers("@test"), [{ id: "5", name: "Ann", username: undefined, role }]);
+    });
+  }
+});
